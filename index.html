@@ -1,0 +1,617 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>היומן והמשימות שלי — דאשבורד אישי</title>
+  <meta name="theme-color" content="#466995" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="היומן שלי" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="icon.svg" />
+  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
+  <link rel="apple-touch-icon" href="icon-192.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Google+Sans:wght@400;500;600;700&family=Heebo:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="top-bar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="18" rx="4"></rect>
+            <line x1="16" y1="2" x2="16" y2="6"></line>
+            <line x1="8" y1="2" x2="8" y2="6"></line>
+            <line x1="3" y1="10" x2="21" y2="10"></line>
+            <path d="M9 15l2 2 4-4"></path>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1>היומן והמשימות שלי</h1>
+          <span class="save-badge" id="saveBadge" title="כל השינויים נשמרים אוטומטית בדפדפן שלך">
+            <span class="save-dot"></span>
+            נשמר אוטומטית
+          </span>
+          <button type="button" class="brand-account-btn" id="btnGoogleAccount" hidden title="הגדרות חשבון Google וסנכרון">
+            <span class="google-status-dot"></span>
+            <span class="brand-account-name" id="googleAccountLabel">מחוברת ל-Google</span>
+            <span class="brand-sync-time" id="brandSyncTime"></span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Main View Switcher -->
+      <nav class="view-switcher" role="tablist" aria-label="מעבר בין תצוגות">
+        <button
+          type="button"
+          class="view-tab active"
+          id="tabSchedule"
+          data-view="schedule"
+          role="tab"
+          aria-selected="true"
+        >
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="18" rx="3"></rect>
+            <line x1="3" y1="10" x2="21" y2="10"></line>
+            <line x1="9" y1="10" x2="9" y2="22"></line>
+          </svg>
+          <span>תכנון ולו"ז</span>
+        </button>
+        <button
+          type="button"
+          class="view-tab"
+          id="tabOverview"
+          data-view="overview"
+          role="tab"
+          aria-selected="false"
+        >
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="7" height="7" rx="1.5"></rect>
+            <rect x="14" y="3" width="7" height="7" rx="1.5"></rect>
+            <rect x="3" y="14" width="7" height="7" rx="1.5"></rect>
+            <rect x="14" y="14" width="7" height="7" rx="1.5"></rect>
+          </svg>
+          <span>מבט-על</span>
+        </button>
+      </nav>
+
+      <!-- Header Actions -->
+      <div class="header-actions">
+        <!-- Google Sync Controls -->
+        <button type="button" class="btn btn-outline btn-sm google-connect-btn" id="btnGoogleConnect" title="חיבור וסנכרון עם Google Calendar ו-Google Tasks">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+            <polyline points="15 3 21 3 21 9"></polyline>
+            <line x1="10" y1="14" x2="21" y2="3"></line>
+          </svg>
+          <span class="btn-label">התחבר עם Google</span>
+        </button>
+
+        <div class="google-connected-group" id="googleConnectedGroup" hidden>
+          <button type="button" class="btn btn-ghost btn-icon" id="btnSyncNow" title="סנכרון מיידי עם Google" aria-label="סנכרון מיידי עם Google">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="23 4 23 10 17 10"></polyline>
+              <polyline points="1 20 1 14 7 14"></polyline>
+              <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+            </svg>
+          </button>
+        </div>
+
+        <button type="button" class="btn btn-primary btn-sm" id="btnNewEventTop" title="הוספת פגישה חדשה ליומן">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="12" y1="5" x2="12" y2="19"></line>
+            <line x1="5" y1="12" x2="19" y2="12"></line>
+          </svg>
+          <span class="btn-label">פגישה חדשה</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="main-area">
+      <!-- ==================== VIEW 1: SCHEDULE & TASKS ==================== -->
+      <section class="view-section active" id="viewSchedule" aria-label="תצוגת תכנון ולוז">
+        <!-- Mobile Sub-Tab Switcher (visible on small screens) -->
+        <div class="mobile-pane-switcher" role="tablist" aria-label="מעבר בין משימות ליומן בנייד">
+          <button type="button" class="mobile-pane-btn active" data-pane="calendar">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="18" rx="3"></rect>
+              <line x1="16" y1="2" x2="16" y2="6"></line>
+              <line x1="8" y1="2" x2="8" y2="6"></line>
+              <line x1="3" y1="10" x2="21" y2="10"></line>
+            </svg>
+            <span>לוח שנה</span>
+          </button>
+          <button type="button" class="mobile-pane-btn" data-pane="tasks">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M9 11l3 3L22 4"></path>
+              <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path>
+            </svg>
+            <span>משימות</span>
+            <span class="pill-count" id="mobileTasksCount">0</span>
+          </button>
+        </div>
+
+        <div class="schedule-layout" id="scheduleLayout" data-mobile-pane="calendar">
+          <!-- Right Pane (RTL start): Tasks Panel -->
+          <aside class="tasks-panel" id="tasksPanel" aria-label="פאנל משימות">
+            <!-- Collapsed Vertical Strip (Desktop only when minimized) -->
+            <div class="tasks-panel-collapsed-bar" id="tasksPanelCollapsedBar" title="לחצי לפתיחת פאנל המשימות">
+              <button type="button" class="btn btn-ghost btn-icon-sm" id="btnExpandTasksPanel" title="פתיחת פאנל המשימות" aria-label="פתיחת פאנל המשימות">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="15 18 9 12 15 6"></polyline>
+                </svg>
+              </button>
+              <span class="collapsed-panel-title">המשימות שלי</span>
+              <span class="collapsed-panel-count" id="collapsedTasksCount">0</span>
+            </div>
+
+            <div class="tasks-panel-inner">
+              <div class="panel-header">
+                <div class="panel-title-row">
+                  <h2>המשימות שלי</h2>
+                  <div class="panel-title-actions">
+                    <button type="button" class="btn btn-ghost btn-xs" id="btnManageTagsPanel" title="ניהול תגים צבעוניים">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path>
+                        <line x1="7" y1="7" x2="7.01" y2="7"></line>
+                      </svg>
+                      <span>תגים</span>
+                    </button>
+                    <button type="button" class="btn btn-subtle btn-xs" id="btnAddListPanel" title="יצירת רשימה חדשה">
+                      + רשימה
+                    </button>
+                    <button type="button" class="btn btn-ghost btn-icon-sm panel-collapse-btn" id="btnCollapseTasksPanel" title="מזעור פאנל המשימות (הרחבת היומן)" aria-label="מזעור פאנל המשימות">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                        <polyline points="9 18 15 12 9 6"></polyline>
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+                <!-- List Filter Pills -->
+                <div class="list-tabs" id="panelListTabs" role="tablist" aria-label="בחירת רשימת משימות"></div>
+                <!-- Tag Filter Strip -->
+                <div class="tag-filter-strip" id="panelTagFilters" aria-label="סינון לפי תג"></div>
+              </div>
+
+              <!-- Quick Add Task -->
+              <form class="quick-add-form" id="panelQuickAddForm">
+                <input
+                  type="text"
+                  id="panelQuickAddInput"
+                  class="quick-add-input"
+                  placeholder="הוסיפי משימה חדשה..."
+                  autocomplete="off"
+                />
+                <button type="submit" class="btn btn-primary btn-icon-sm" title="הוספת משימה">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                    <line x1="12" y1="5" x2="12" y2="19"></line>
+                    <line x1="5" y1="12" x2="19" y2="12"></line>
+                  </svg>
+                </button>
+              </form>
+
+              <!-- Helpful Drag Tip -->
+              <div class="drag-tip" id="dragTip">
+                <span class="drag-tip-text">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="10"></circle>
+                    <line x1="12" y1="16" x2="12" y2="12"></line>
+                    <line x1="12" y1="8" x2="12.01" y2="8"></line>
+                  </svg>
+                  <span>גררי משימה ישירות אל שעה פנויה ביומן כדי לשבץ אותה</span>
+                </span>
+                <button type="button" class="tip-close" id="btnCloseTip" aria-label="סגירת טיפ">×</button>
+              </div>
+
+              <!-- Tasks List Container -->
+              <div class="panel-tasks-scroll" id="panelTasksContainer"></div>
+            </div>
+          </aside>
+
+          <!-- Draggable Resizer Divider (Desktop) -->
+          <div class="pane-resizer" id="tasksPaneResizer" title="גררי ימינה או שמאלה לשינוי רוחב חלון המשימות (לחיצה כפולה לאיפוס)"></div>
+
+          <!-- Left Pane (RTL main): Calendar -->
+          <section class="calendar-panel" aria-label="לוח שנה">
+            <div class="calendar-toolbar">
+              <div class="calendar-nav-group">
+                <button type="button" class="btn btn-outline btn-sm" id="btnToday">היום</button>
+                <div class="nav-arrows">
+                  <button type="button" class="btn btn-ghost btn-icon-sm" id="btnPrevPeriod" title="תקופה קודמת" aria-label="תקופה קודמת">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                      <polyline points="9 18 15 12 9 6"></polyline>
+                    </svg>
+                  </button>
+                  <button type="button" class="btn btn-ghost btn-icon-sm" id="btnNextPeriod" title="תקופה הבאה" aria-label="תקופה הבאה">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                      <polyline points="15 18 9 12 15 6"></polyline>
+                    </svg>
+                  </button>
+                </div>
+                <h2 class="calendar-title" id="calendarRangeTitle"></h2>
+              </div>
+
+              <div class="calendar-toolbar-end">
+                <!-- Google Calendars Filter Dropdown (visible when connected) -->
+                <div class="calendars-filter-wrap" id="calendarsFilterWrap" hidden>
+                  <button type="button" class="btn btn-outline btn-sm" id="btnCalendarsFilter" aria-expanded="false" aria-haspopup="true">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon>
+                    </svg>
+                    <span>יומנים</span>
+                    <span class="cal-filter-badge" id="calendarsFilterBadge"></span>
+                  </button>
+                  <div class="calendars-dropdown" id="calendarsDropdown" hidden>
+                    <div class="calendars-dropdown-head">
+                      <span>היומנים שלי ב-Google</span>
+                      <button type="button" class="btn-link" id="btnSelectAllCalendars">הצג הכול</button>
+                    </div>
+                    <div class="calendars-dropdown-list" id="calendarsDropdownList"></div>
+                  </div>
+                </div>
+
+                <div class="calendar-mode-switcher" role="group" aria-label="מצב תצוגת לוח שנה">
+                  <button type="button" class="mode-btn" id="btnModeDay" data-cal-mode="day">יומי</button>
+                  <button type="button" class="mode-btn active" id="btnModeWeek" data-cal-mode="week">שבועי</button>
+                  <button type="button" class="mode-btn" id="btnModeMonth" data-cal-mode="month">חודשי</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Calendar Grid Wrapper -->
+            <div class="calendar-wrapper" id="calendarWrapper">
+              <div class="calendar-body-scroll" id="calendarBodyScroll">
+                <div class="calendar-days-header" id="calendarDaysHeader"></div>
+                <div class="calendar-grid" id="calendarGrid"></div>
+              </div>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 2: OVERVIEW GRID ==================== -->
+      <section class="view-section" id="viewOverview" aria-label="תצוגת מבט-על">
+        <div class="overview-toolbar">
+          <div class="overview-heading">
+            <h2>מבט-על על הרשימות</h2>
+            <p class="overview-subtitle" id="overviewSummary"></p>
+          </div>
+          <div class="overview-actions">
+            <div class="search-box">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="8"></circle>
+                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+              </svg>
+              <input type="search" id="overviewSearchInput" placeholder="חיפוש משימה..." autocomplete="off" />
+            </div>
+            <button type="button" class="btn btn-outline btn-sm" id="btnManageTagsOverview" title="יצירה וניהול של תגים צבעוניים">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path>
+                <line x1="7" y1="7" x2="7.01" y2="7"></line>
+              </svg>
+              <span>תגים</span>
+            </button>
+            <button type="button" class="btn btn-primary btn-sm" id="btnAddListOverview">
+              + רשימה חדשה
+            </button>
+          </div>
+        </div>
+
+        <div class="overview-tag-bar" id="overviewTagFilters" aria-label="סינון משימות לפי תג"></div>
+
+        <p class="overview-hint">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="10"></circle>
+            <line x1="12" y1="16" x2="12" y2="12"></line>
+            <line x1="12" y1="8" x2="12.01" y2="8"></line>
+          </svg>
+          <span>אפשר לגרור כל כרטיסייה בחופשיות לכל מקום על המסך, לשנות רוחב וגובה מהקצוות או מהפינה, לגרור משימות בין רשימות, וללחוץ על הכותרת למזעור.</span>
+        </p>
+
+        <div class="overview-grid" id="overviewGrid"></div>
+      </section>
+    </main>
+  </div>
+
+  <!-- ==================== MODALS ==================== -->
+
+  <!-- Task Edit / Schedule Modal -->
+  <div class="modal-backdrop" id="taskModal" aria-hidden="true">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="taskModalTitle">
+      <div class="modal-header">
+        <h3 id="taskModalTitle">עריכת משימה</h3>
+        <button type="button" class="btn btn-ghost btn-icon-sm modal-close" data-close-modal="taskModal" aria-label="סגירה">×</button>
+      </div>
+      <form id="taskForm" class="modal-body">
+        <input type="hidden" id="taskEditId" />
+
+        <div class="form-field">
+          <label for="taskTitleInput">שם המשימה</label>
+          <input type="text" id="taskTitleInput" required placeholder="מה צריך לעשות?" />
+        </div>
+
+        <div class="form-row">
+          <div class="form-field">
+            <label for="taskListSelect">רשימה</label>
+            <select id="taskListSelect"></select>
+          </div>
+          <div class="form-field">
+            <label for="taskDurationSelect">משך זמן (לא חובה)</label>
+            <select id="taskDurationSelect">
+              <option value="">ללא זמן מוגדר</option>
+              <option value="15">15 דקות</option>
+              <option value="30">30 דקות</option>
+              <option value="45">45 דקות</option>
+              <option value="60">שעה אחת</option>
+              <option value="90">שעה וחצי</option>
+              <option value="120">שעתיים</option>
+              <option value="150">שעתיים וחצי</option>
+              <option value="180">3 שעות</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-field">
+          <div class="field-label-row">
+            <label>תגים (אפשר לבחור אחד או יותר)</label>
+            <button type="button" class="btn-link" id="btnManageTagsFromTask">+ ניהול / תג חדש</button>
+          </div>
+          <div class="task-tags-picker" id="taskModalTagsPicker"></div>
+        </div>
+
+        <div class="form-divider">
+          <span>שיבוץ ביומן (לא חובה)</span>
+        </div>
+
+        <div class="form-row">
+          <div class="form-field">
+            <label for="taskScheduleDate">תאריך ביומן</label>
+            <input type="date" id="taskScheduleDate" />
+          </div>
+          <div class="form-field">
+            <label for="taskScheduleTime">שעת התחלה</label>
+            <input type="time" id="taskScheduleTime" step="900" />
+          </div>
+        </div>
+
+        <div class="unschedule-box" id="taskUnscheduleBox" hidden>
+          <span>המשימה משובצת ביומן. רוצה להחזיר אותה לרשימה בלבד?</span>
+          <button type="button" class="btn btn-outline-warn btn-xs" id="btnUnscheduleInModal">
+            הסר מהיומן (השאר ברשימה)
+          </button>
+        </div>
+
+        <div class="form-field">
+          <label for="taskNotesInput">הערות (לא חובה)</label>
+          <textarea id="taskNotesInput" rows="2" placeholder="פרטים נוספים, קישורים או תזכורות..."></textarea>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-danger-ghost btn-sm" id="btnDeleteTaskModal">מחיקת משימה</button>
+          <div class="modal-footer-end">
+            <button type="button" class="btn btn-outline btn-sm" data-close-modal="taskModal">ביטול</button>
+            <button type="submit" class="btn btn-primary btn-sm">שמירה</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Event (Meeting) Create / Edit Modal -->
+  <div class="modal-backdrop" id="eventModal" aria-hidden="true">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="eventModalTitle">
+      <div class="modal-header">
+        <h3 id="eventModalTitle">פגישה חדשה</h3>
+        <button type="button" class="btn btn-ghost btn-icon-sm modal-close" data-close-modal="eventModal" aria-label="סגירה">×</button>
+      </div>
+      <form id="eventForm" class="modal-body">
+        <input type="hidden" id="eventEditId" />
+
+        <div class="form-field">
+          <label for="eventTitleInput">כותרת הפגישה / האירוע</label>
+          <input type="text" id="eventTitleInput" required placeholder="למשל: פגישת צוות, רופא, שיחת טלפון..." />
+        </div>
+
+        <div class="form-row">
+          <div class="form-field">
+            <label for="eventDateInput">תאריך</label>
+            <input type="date" id="eventDateInput" required />
+          </div>
+          <div class="form-field">
+            <label for="eventTimeInput">שעת התחלה</label>
+            <input type="time" id="eventTimeInput" step="900" required />
+          </div>
+        </div>
+
+        <div class="form-field" id="eventCalendarField" hidden>
+          <label for="eventCalendarSelect">שמירה ביומן</label>
+          <select id="eventCalendarSelect"></select>
+        </div>
+
+        <div class="form-field">
+          <label for="eventDurationSelect">משך זמן</label>
+          <select id="eventDurationSelect">
+            <option value="30">30 דקות</option>
+            <option value="45">45 דקות</option>
+            <option value="60" selected>שעה אחת</option>
+            <option value="90">שעה וחצי</option>
+            <option value="120">שעתיים</option>
+            <option value="180">3 שעות</option>
+          </select>
+        </div>
+
+        <div class="form-field">
+          <label>צבע הפגישה</label>
+          <div class="color-picker-wrap" id="eventColorSwatches"></div>
+        </div>
+
+        <div class="form-field">
+          <label for="eventNotesInput">מיקום או הערות (לא חובה)</label>
+          <textarea id="eventNotesInput" rows="2" placeholder="זום, כתובת או פרטים חשובים..."></textarea>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-danger-ghost btn-sm" id="btnDeleteEventModal" hidden>מחיקת פגישה</button>
+          <div class="modal-footer-end">
+            <button type="button" class="btn btn-outline btn-sm" data-close-modal="eventModal">ביטול</button>
+            <button type="submit" class="btn btn-primary btn-sm">שמירה</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- List Create / Edit Modal -->
+  <div class="modal-backdrop" id="listModal" aria-hidden="true">
+    <div class="modal-card modal-card-sm" role="dialog" aria-modal="true" aria-labelledby="listModalTitle">
+      <div class="modal-header">
+        <h3 id="listModalTitle">רשימה חדשה</h3>
+        <button type="button" class="btn btn-ghost btn-icon-sm modal-close" data-close-modal="listModal" aria-label="סגירה">×</button>
+      </div>
+      <form id="listForm" class="modal-body">
+        <input type="hidden" id="listEditId" />
+
+        <div class="form-field">
+          <label for="listNameInput">שם הרשימה</label>
+          <input type="text" id="listNameInput" required placeholder="למשל: לימודים, קניות, רעיונות..." />
+        </div>
+
+        <div class="form-field">
+          <label>צבע הרשימה</label>
+          <div class="color-picker-wrap" id="listColorSwatches"></div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-danger-ghost btn-sm" id="btnDeleteListModal" hidden>מחיקת רשימה</button>
+          <div class="modal-footer-end">
+            <button type="button" class="btn btn-outline btn-sm" data-close-modal="listModal">ביטול</button>
+            <button type="submit" class="btn btn-primary btn-sm">שמירה</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Tags Manager Modal -->
+  <div class="modal-backdrop" id="tagsModal" aria-hidden="true">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="tagsModalTitle">
+      <div class="modal-header">
+        <h3 id="tagsModalTitle">ניהול תגים צבעוניים</h3>
+        <button type="button" class="btn btn-ghost btn-icon-sm modal-close" data-close-modal="tagsModal" aria-label="סגירה">×</button>
+      </div>
+      <div class="modal-body">
+        <form id="tagForm" class="tag-editor-box">
+          <input type="hidden" id="tagEditId" />
+          <div class="form-field">
+            <label for="tagNameInput" id="tagFormLabel">יצירת תג חדש</label>
+            <input type="text" id="tagNameInput" required placeholder="למשל: פוקוס עמוק, שיחת טלפון, מהיר..." autocomplete="off" />
+          </div>
+          <div class="form-field">
+            <label>צבע התג</label>
+            <div class="color-picker-wrap" id="tagColorSwatches"></div>
+          </div>
+          <div class="tag-form-actions">
+            <button type="button" class="btn btn-outline btn-xs" id="btnCancelTagEdit" hidden>ביטול עריכה</button>
+            <button type="submit" class="btn btn-primary btn-sm" id="btnSaveTag">הוספת תג</button>
+          </div>
+        </form>
+
+        <div class="form-divider">
+          <span>התגים שלך</span>
+        </div>
+
+        <div class="tags-manage-list" id="tagsManageList"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Google Sync & Account Modal -->
+  <div class="modal-backdrop" id="googleModal" aria-hidden="true">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="googleModalTitle">
+      <div class="modal-header">
+        <h3 id="googleModalTitle">חיבור לחשבון Google</h3>
+        <button type="button" class="btn btn-ghost btn-icon-sm modal-close" data-close-modal="googleModal" aria-label="סגירה">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="google-origin-warning" id="googleFileWarning" hidden>
+          <strong>שימי לב:</strong> הדשבורד פתוח כרגע כקובץ רגיל במחשב, וגוגל מאשרת התחברות רק כשהוא פתוח דרך כתובת מקומית (<code>http://localhost:8080</code>).<br/>
+          סגרי את החלון הזה ולחצי לחיצה כפולה על הקובץ <strong>start-dashboard.bat</strong> שבתיקיית הפרויקט – והוא ייפתח אוטומטית בכתובת הנכונה.
+        </div>
+
+        <div class="google-connected-card" id="googleModalConnectedInfo" hidden>
+          <div class="google-connected-row">
+            <div>
+              <div class="google-connected-title">מחוברת לחשבון Google</div>
+              <div class="google-connected-email" id="googleModalEmail"></div>
+              <div class="google-connected-sync" id="googleModalLastSync"></div>
+            </div>
+            <button type="button" class="btn btn-subtle btn-sm" id="btnSyncNowModal">סנכרן עכשיו</button>
+          </div>
+          <p class="google-meta-note">
+            התגים הצבעוניים, צבעי הרשימות, הרוחב ומיקום הכרטיסיות שלך נשמרים מקומית בדפדפן ומתחברים אוטומטית למשימות מגוגל.
+          </p>
+        </div>
+
+        <form id="googleConfigForm" class="google-config-form">
+          <div class="form-field">
+            <label for="googleClientIdInput">מזהה החיבור (Client ID) מ-Google Cloud</label>
+            <input
+              type="text"
+              id="googleClientIdInput"
+              dir="ltr"
+              placeholder="1234567890-xxxxxxxx.apps.googleusercontent.com"
+              autocomplete="off"
+            />
+            <span class="field-hint">
+              המזהה נשמר מקומית בדפדפן שלך בלבד. אם שלחת לי אותו – אפשר גם לשמור אותו בקובץ <code>config.js</code>.
+            </span>
+          </div>
+
+          <div class="modal-footer">
+            <button type="button" class="btn btn-danger-ghost btn-sm" id="btnGoogleDisconnect" hidden>התנתקות מחשבון Google</button>
+            <div class="modal-footer-end">
+              <button type="button" class="btn btn-outline btn-sm" data-close-modal="googleModal">סגירה</button>
+              <button type="submit" class="btn btn-primary btn-sm" id="btnGoogleSignInSubmit">התחבר עם Google</button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Confirm Reset Modal -->
+  <div class="modal-backdrop" id="confirmModal" aria-hidden="true">
+    <div class="modal-card modal-card-sm" role="dialog" aria-modal="true" aria-labelledby="confirmModalTitle">
+      <div class="modal-header">
+        <h3 id="confirmModalTitle">אישור פעולה</h3>
+        <button type="button" class="btn btn-ghost btn-icon-sm modal-close" data-close-modal="confirmModal" aria-label="סגירה">×</button>
+      </div>
+      <div class="modal-body">
+        <p id="confirmModalMessage" class="confirm-text"></p>
+        <div class="modal-footer">
+          <span></span>
+          <div class="modal-footer-end">
+            <button type="button" class="btn btn-outline btn-sm" data-close-modal="confirmModal">ביטול</button>
+            <button type="button" class="btn btn-danger btn-sm" id="btnConfirmAction">אישור</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-container" id="toastContainer" aria-live="polite"></div>
+
+  <script src="config.js"></script>
+  <script src="google-sync.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
