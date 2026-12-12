@@ -15,47 +15,48 @@
     'https://www.googleapis.com/auth/userinfo.profile',
   ].join(' ');
 
-  const GOOGLE_EVENT_COLORS = {
-    '1': '#7986CB',
-    '2': '#33B679',
-    '3': '#8E24AA',
-    '4': '#E67C73',
-    '5': '#F6BF26',
-    '6': '#F4511E',
-    '7': '#039BE5',
-    '8': '#616161',
-    '9': '#3F51B5',
-    '10': '#0B8043',
-    '11': '#D50000',
-  };
+  // Unified Single Source of Truth for Google Calendar's 24 official palette colors:
+  // - calColorId: exact ID in Google Calendar API `colors.calendar` ("1".."24")
+  // - eventColorId: exact ID in Google Calendar API `colors.event` ("1".."11") for the 11 native event colors, or null for the 13 calendar-only colors
+  // - fallbackEventColorId: closest native `colors.event` ID ("1".."11") sent to Google when picking one of the 13 calendar-only colors on a single event
+  // - hex: exact official `colors.calendar` hex matching Google Calendar's 24-color palette
+  // - name: exact official Google Calendar Hebrew color name
+  const GOOGLE_PALETTE_24 = [
+    { calColorId: '21', eventColorId: null, fallbackEventColorId: '4',  hex: '#CCA6AC', name: 'רדיקיו' },
+    { calColorId: '22', eventColorId: null, fallbackEventColorId: '4',  hex: '#F691B2', name: 'פריחת הדובדבן' },
+    { calColorId: '2',  eventColorId: '4',  fallbackEventColorId: '4',  hex: '#D06B64', name: 'פלמינגו' },
+    { calColorId: '3',  eventColorId: '11', fallbackEventColorId: '11', hex: '#F83A22', name: 'עגבנייה' },
+    { calColorId: '4',  eventColorId: '6',  fallbackEventColorId: '6',  hex: '#FA573C', name: 'מנדרינה' },
+    { calColorId: '5',  eventColorId: null, fallbackEventColorId: '6',  hex: '#FF7537', name: 'דלעת' },
+    { calColorId: '6',  eventColorId: null, fallbackEventColorId: '5',  hex: '#FFAD46', name: 'מנגו' },
+    { calColorId: '12', eventColorId: '5',  fallbackEventColorId: '5',  hex: '#FAD165', name: 'בננה' },
+    { calColorId: '11', eventColorId: null, fallbackEventColorId: '5',  hex: '#FBE983', name: 'אתרוג' },
+    { calColorId: '10', eventColorId: null, fallbackEventColorId: '10', hex: '#B3DC6C', name: 'אבוקדו' },
+    { calColorId: '9',  eventColorId: null, fallbackEventColorId: '10', hex: '#7BD148', name: 'פיסטוק' },
+    { calColorId: '8',  eventColorId: '10', fallbackEventColorId: '10', hex: '#16A765', name: 'בזיליקום' },
+    { calColorId: '13', eventColorId: '2',  fallbackEventColorId: '2',  hex: '#92E1C0', name: 'מרווה' },
+    { calColorId: '7',  eventColorId: null, fallbackEventColorId: '2',  hex: '#42D692', name: 'אקליפטוס' },
+    { calColorId: '14', eventColorId: '7',  fallbackEventColorId: '7',  hex: '#9FE1E7', name: 'טווס' },
+    { calColorId: '15', eventColorId: null, fallbackEventColorId: '9',  hex: '#9FC6E7', name: 'קובלט' },
+    { calColorId: '17', eventColorId: '1',  fallbackEventColorId: '1',  hex: '#9A9CFF', name: 'לבנדר' },
+    { calColorId: '16', eventColorId: '9',  fallbackEventColorId: '9',  hex: '#4986E7', name: 'אוכמניות' },
+    { calColorId: '18', eventColorId: null, fallbackEventColorId: '1',  hex: '#B99AFF', name: 'ויסטריה' },
+    { calColorId: '24', eventColorId: null, fallbackEventColorId: '3',  hex: '#A47AE2', name: 'אחלמה' },
+    { calColorId: '23', eventColorId: '3',  fallbackEventColorId: '3',  hex: '#CD74E6', name: 'ענבים' },
+    { calColorId: '1',  eventColorId: null, fallbackEventColorId: '8',  hex: '#AC725E', name: 'קקאו' },
+    { calColorId: '19', eventColorId: '8',  fallbackEventColorId: '8',  hex: '#C2C2C2', name: 'גרפיט' },
+    { calColorId: '20', eventColorId: null, fallbackEventColorId: '8',  hex: '#CABDBF', name: 'לבנה' },
+  ];
 
-  // Official 24 Google Calendar Palette Colors (colors.get -> calendar 1..24)
-  const GOOGLE_CALENDAR_COLORS = {
-    '1': '#AC725E',
-    '2': '#D06B64',
-    '3': '#F83A22',
-    '4': '#FA573C',
-    '5': '#FF7537',
-    '6': '#FFAD46',
-    '7': '#42D692',
-    '8': '#16A765',
-    '9': '#7BD148',
-    '10': '#B3DC6C',
-    '11': '#FBE983',
-    '12': '#FAD165',
-    '13': '#92E1C0',
-    '14': '#9FE1E7',
-    '15': '#9FC6E7',
-    '16': '#4986E7',
-    '17': '#9A9CFF',
-    '18': '#B99AFF',
-    '19': '#C2C2C2',
-    '20': '#CABDBF',
-    '21': '#CCA6AC',
-    '22': '#F691B2',
-    '23': '#CD74E6',
-    '24': '#A47AE2',
-  };
+  // Fast explicit lookup maps keyed ONLY by exact Google colorId (never by array index)
+  const PALETTE_BY_CAL_ID = {};
+  const PALETTE_BY_EVENT_ID = {};
+  GOOGLE_PALETTE_24.forEach((entry) => {
+    PALETTE_BY_CAL_ID[entry.calColorId] = entry;
+    if (entry.eventColorId) {
+      PALETTE_BY_EVENT_ID[entry.eventColorId] = entry;
+    }
+  });
 
   let colorsLoadedFromApi = false;
 
@@ -209,7 +210,39 @@
     return `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}T${pad2(dt.getHours())}:${pad2(dt.getMinutes())}:00${sign}${offH}:${offM}`;
   }
 
-  function findClosestGoogleColorId(hex) {
+  function getPalette() {
+    return GOOGLE_PALETTE_24.map((e) => Object.assign({}, e));
+  }
+
+  function getHexForCalendarColorId(calColorId) {
+    if (!calColorId) return null;
+    const entry = PALETTE_BY_CAL_ID[String(calColorId)];
+    return entry ? entry.hex : null;
+  }
+
+  function getHexForEventColorId(eventColorId) {
+    if (!eventColorId) return null;
+    const entry = PALETTE_BY_EVENT_ID[String(eventColorId)];
+    return entry ? entry.hex : null;
+  }
+
+  function findPaletteEntryByHex(hex) {
+    if (!hex) return null;
+    const norm = hex.trim().toLowerCase();
+    return GOOGLE_PALETTE_24.find((e) => e.hex.toLowerCase() === norm) || null;
+  }
+
+  function findExactEventColorId(hex) {
+    const entry = findPaletteEntryByHex(hex);
+    return entry && entry.eventColorId ? entry.eventColorId : null;
+  }
+
+  function findExactCalendarColorId(hex) {
+    const entry = findPaletteEntryByHex(hex);
+    return entry ? entry.calColorId : null;
+  }
+
+  function findClosestEventColorId(hex) {
     if (!hex) return undefined;
     const clean = hex.replace('#', '');
     if (clean.length !== 6) return undefined;
@@ -218,18 +251,29 @@
     const b1 = parseInt(clean.slice(4, 6), 16);
     let bestId = undefined;
     let bestDist = Infinity;
-    Object.entries(GOOGLE_EVENT_COLORS).forEach(([id, cHex]) => {
-      const c = cHex.replace('#', '');
+    Object.entries(PALETTE_BY_EVENT_ID).forEach(([eventId, entry]) => {
+      const c = entry.hex.replace('#', '');
       const r2 = parseInt(c.slice(0, 2), 16);
       const g2 = parseInt(c.slice(2, 4), 16);
       const b2 = parseInt(c.slice(4, 6), 16);
       const dist = (r1 - r2) ** 2 + (g1 - g2) ** 2 + (b1 - b2) ** 2;
       if (dist < bestDist) {
         bestDist = dist;
-        bestId = id;
+        bestId = eventId;
       }
     });
     return bestId;
+  }
+
+  // Exact translation from dashboard color -> Google Events API `colorId` ("1".."11"):
+  // 1) If chosen from the 24-color palette: uses exact `eventColorId` (or explicit hue-family `fallbackEventColorId` for the 13 calendar-only colors)
+  // 2) If chosen from the custom spectrum: maps to closest among the 11 native event colors
+  function resolveEventColorIdForSync(hex) {
+    const entry = findPaletteEntryByHex(hex);
+    if (entry) {
+      return entry.eventColorId || entry.fallbackEventColorId || undefined;
+    }
+    return findClosestEventColorId(hex);
   }
 
   // =========================================================================
@@ -387,26 +431,18 @@
   // Google Calendar API v3
   // =========================================================================
 
+  // Syncs the 24 `colors.calendar` ("1".."24") hex values from Google's `colors.get` API
+  // by exact `calColorId` key. Never overwrites event display shades with legacy mismatched `colors.event` hexes.
   async function fetchColors(force = false) {
     if (colorsLoadedFromApi && !force) {
-      return {
-        calendar: Object.assign({}, GOOGLE_CALENDAR_COLORS),
-        event: Object.assign({}, GOOGLE_EVENT_COLORS),
-      };
+      return getGoogleColors();
     }
     try {
       const data = await apiFetch('https://www.googleapis.com/calendar/v3/colors');
       if (data && data.calendar && typeof data.calendar === 'object') {
-        Object.entries(data.calendar).forEach(([id, entry]) => {
-          if (entry && entry.background) {
-            GOOGLE_CALENDAR_COLORS[id] = entry.background.toUpperCase();
-          }
-        });
-      }
-      if (data && data.event && typeof data.event === 'object') {
-        Object.entries(data.event).forEach(([id, entry]) => {
-          if (entry && entry.background) {
-            GOOGLE_EVENT_COLORS[id] = entry.background.toUpperCase();
+        Object.entries(data.calendar).forEach(([calId, entry]) => {
+          if (entry && entry.background && PALETTE_BY_CAL_ID[calId]) {
+            PALETTE_BY_CAL_ID[calId].hex = entry.background.toUpperCase();
           }
         });
       }
@@ -414,17 +450,19 @@
     } catch (_) {
       // Fallback gracefully to built-in official 24-color palette
     }
-    return {
-      calendar: Object.assign({}, GOOGLE_CALENDAR_COLORS),
-      event: Object.assign({}, GOOGLE_EVENT_COLORS),
-    };
+    return getGoogleColors();
   }
 
   function getGoogleColors() {
-    return {
-      calendar: Object.assign({}, GOOGLE_CALENDAR_COLORS),
-      event: Object.assign({}, GOOGLE_EVENT_COLORS),
-    };
+    const calendar = {};
+    const event = {};
+    GOOGLE_PALETTE_24.forEach((e) => {
+      calendar[e.calColorId] = e.hex;
+      if (e.eventColorId) {
+        event[e.eventColorId] = e.hex;
+      }
+    });
+    return { calendar, event, palette: getPalette() };
   }
 
   async function fetchCalendars() {
@@ -435,7 +473,11 @@
       .map((c) => ({
         id: c.id,
         summary: c.summaryOverride || c.summary || c.id,
-        color: c.backgroundColor || '#4F6DF5',
+        colorId: c.colorId ? String(c.colorId) : null,
+        color:
+          (c.backgroundColor && c.backgroundColor.toUpperCase()) ||
+          getHexForCalendarColorId(c.colorId) ||
+          '#4986E7',
         primary: Boolean(c.primary),
         accessRole: c.accessRole || 'reader',
         writable: c.accessRole === 'owner' || c.accessRole === 'writer',
@@ -469,7 +511,7 @@
         if (ev.status === 'cancelled') return;
 
         const linkedTaskId = ev.extendedProperties && ev.extendedProperties.private && ev.extendedProperties.private.dashboardTaskId;
-        const evColor = (ev.colorId && GOOGLE_EVENT_COLORS[ev.colorId]) || cal.color || '#5C728A';
+        const evColor = (ev.colorId && getHexForEventColorId(ev.colorId)) || cal.color || '#4986E7';
 
         if (ev.start && ev.start.dateTime) {
           const startDt = new Date(ev.start.dateTime);
@@ -615,24 +657,6 @@
     );
   }
 
-  function findExactEventColorId(hex) {
-    if (!hex) return null;
-    const norm = hex.trim().toLowerCase();
-    for (const [id, cHex] of Object.entries(GOOGLE_EVENT_COLORS)) {
-      if (cHex.toLowerCase() === norm) return id;
-    }
-    return null;
-  }
-
-  function findExactCalendarColorId(hex) {
-    if (!hex) return null;
-    const norm = hex.trim().toLowerCase();
-    for (const [id, cHex] of Object.entries(GOOGLE_CALENDAR_COLORS)) {
-      if (cHex.toLowerCase() === norm) return id;
-    }
-    return null;
-  }
-
   async function sendEventWriteWithColorFallback(url, method, body) {
     try {
       return await apiFetch(url, {
@@ -665,8 +689,7 @@
       body.recurrence = recurrence;
     }
     if (color) {
-      const exactEventId = findExactEventColorId(color);
-      const colorId = exactEventId || findClosestGoogleColorId(color);
+      const colorId = resolveEventColorIdForSync(color);
       if (colorId) body.colorId = colorId;
     }
     if (dashboardTaskId) {
@@ -698,8 +721,7 @@
       body.recurrence = Array.isArray(recurrence) ? recurrence : [];
     }
     if (color) {
-      const exactEventId = findExactEventColorId(color);
-      const colorId = exactEventId || findClosestGoogleColorId(color);
+      const colorId = resolveEventColorIdForSync(color);
       if (colorId) body.colorId = colorId;
     }
     return sendEventWriteWithColorFallback(
@@ -937,8 +959,12 @@
     signOut,
     fetchColors,
     getGoogleColors,
+    getPalette,
+    getHexForCalendarColorId,
+    getHexForEventColorId,
     findExactEventColorId,
     findExactCalendarColorId,
+    resolveEventColorIdForSync,
     fetchCalendars,
     fetchEventsForCalendars,
     fetchCalendarEvent,

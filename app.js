@@ -16,33 +16,38 @@
   const SNAP_MINUTES = 15;
   const MIN_DURATION = 30;
 
-  // Official 24 Google Calendar Palette Colors (colors.get -> calendar 1..24, warm-to-cool order)
-  const COLOR_PALETTE = [
-    { calColorId: '21', hex: '#CCA6AC', name: 'ורוד עתיק' },
-    { calColorId: '22', hex: '#F691B2', name: 'ורוד' },
-    { calColorId: '2',  hex: '#D06B64', name: 'טרקוטה' },
-    { calColorId: '3',  hex: '#F83A22', name: 'אדום' },
-    { calColorId: '4',  hex: '#FA573C', name: 'כתום-אדום' },
-    { calColorId: '5',  hex: '#FF7537', name: 'כתום' },
-    { calColorId: '6',  hex: '#FFAD46', name: 'כתום בהיר' },
-    { calColorId: '12', hex: '#FAD165', name: 'צהוב חם' },
-    { calColorId: '11', hex: '#FBE983', name: 'צהוב בהיר' },
-    { calColorId: '10', hex: '#B3DC6C', name: 'ירוק ליים' },
-    { calColorId: '9',  hex: '#7BD148', name: 'ירוק תפוח' },
-    { calColorId: '8',  hex: '#16A765', name: 'ירוק אמרלד' },
-    { calColorId: '13', hex: '#92E1C0', name: 'מנטה בהיר' },
-    { calColorId: '7',  hex: '#42D692', name: 'ירוק מנטה' },
-    { calColorId: '14', hex: '#9FE1E7', name: 'תכלת בהיר' },
-    { calColorId: '15', hex: '#9FC6E7', name: 'כחול שמיים' },
-    { calColorId: '17', hex: '#9A9CFF', name: 'כחול לבנדר' },
-    { calColorId: '16', hex: '#4986E7', name: 'כחול קובלט' },
-    { calColorId: '18', hex: '#B99AFF', name: 'סגול בהיר' },
-    { calColorId: '24', hex: '#A47AE2', name: 'סגול אמטיסט' },
-    { calColorId: '23', hex: '#CD74E6', name: 'סגול סחלב' },
-    { calColorId: '1',  hex: '#AC725E', name: 'חום קקאו' },
-    { calColorId: '19', hex: '#C2C2C2', name: 'אפור' },
-    { calColorId: '20', hex: '#CABDBF', name: 'אפור ורדרד' },
+  // Official 24 Google Calendar Palette Colors (single source of truth synced with google-sync.js)
+  const DEFAULT_COLOR_PALETTE = [
+    { calColorId: '21', eventColorId: null, hex: '#CCA6AC', name: 'רדיקיו' },
+    { calColorId: '22', eventColorId: null, hex: '#F691B2', name: 'פריחת הדובדבן' },
+    { calColorId: '2',  eventColorId: '4',  hex: '#D06B64', name: 'פלמינגו' },
+    { calColorId: '3',  eventColorId: '11', hex: '#F83A22', name: 'עגבנייה' },
+    { calColorId: '4',  eventColorId: '6',  hex: '#FA573C', name: 'מנדרינה' },
+    { calColorId: '5',  eventColorId: null, hex: '#FF7537', name: 'דלעת' },
+    { calColorId: '6',  eventColorId: null, hex: '#FFAD46', name: 'מנגו' },
+    { calColorId: '12', eventColorId: '5',  hex: '#FAD165', name: 'בננה' },
+    { calColorId: '11', eventColorId: null, hex: '#FBE983', name: 'אתרוג' },
+    { calColorId: '10', eventColorId: null, hex: '#B3DC6C', name: 'אבוקדו' },
+    { calColorId: '9',  eventColorId: null, hex: '#7BD148', name: 'פיסטוק' },
+    { calColorId: '8',  eventColorId: '10', hex: '#16A765', name: 'בזיליקום' },
+    { calColorId: '13', eventColorId: '2',  hex: '#92E1C0', name: 'מרווה' },
+    { calColorId: '7',  eventColorId: null, hex: '#42D692', name: 'אקליפטוס' },
+    { calColorId: '14', eventColorId: '7',  hex: '#9FE1E7', name: 'טווס' },
+    { calColorId: '15', eventColorId: null, hex: '#9FC6E7', name: 'קובלט' },
+    { calColorId: '17', eventColorId: '1',  hex: '#9A9CFF', name: 'לבנדר' },
+    { calColorId: '16', eventColorId: '9',  hex: '#4986E7', name: 'אוכמניות' },
+    { calColorId: '18', eventColorId: null, hex: '#B99AFF', name: 'ויסטריה' },
+    { calColorId: '24', eventColorId: null, hex: '#A47AE2', name: 'אחלמה' },
+    { calColorId: '23', eventColorId: '3',  hex: '#CD74E6', name: 'ענבים' },
+    { calColorId: '1',  eventColorId: null, hex: '#AC725E', name: 'קקאו' },
+    { calColorId: '19', eventColorId: '8',  hex: '#C2C2C2', name: 'גרפיט' },
+    { calColorId: '20', eventColorId: null, hex: '#CABDBF', name: 'לבנה' },
   ];
+
+  const COLOR_PALETTE =
+    window.GoogleSync && typeof window.GoogleSync.getPalette === 'function'
+      ? window.GoogleSync.getPalette()
+      : DEFAULT_COLOR_PALETTE;
 
   const DEFAULT_SAMPLE_TAGS = [
     { id: 'tag_focus', name: 'פוקוס עמוק', color: '#6366F1' },
@@ -428,10 +433,13 @@
   }
 
   function isNativeGoogleEventColor(hex) {
-    if (!hex || !window.GoogleSync || typeof window.GoogleSync.findExactEventColorId !== 'function') {
-      return false;
+    if (!hex) return false;
+    if (window.GoogleSync && typeof window.GoogleSync.findExactEventColorId === 'function') {
+      return Boolean(window.GoogleSync.findExactEventColorId(hex));
     }
-    return Boolean(window.GoogleSync.findExactEventColorId(hex));
+    const norm = hex.trim().toLowerCase();
+    const match = COLOR_PALETTE.find((c) => c.hex.toLowerCase() === norm);
+    return Boolean(match && match.eventColorId);
   }
 
   function recordRecentColor(hex) {
