@@ -7,6 +7,8 @@
 
   const STORAGE_KEY = 'personal_tasks_dashboard_v1';
   const GOOGLE_META_KEY = 'personal_dashboard_google_meta_v1';
+  const RECENT_COLORS_KEY = 'personal_dashboard_recent_colors_v1';
+  const MAX_RECENT_COLORS = 8;
   const AUTO_SYNC_INTERVAL_MS = 3 * 60 * 1000; // Auto-refresh every 3 minutes
   const START_HOUR = 7;   // 07:00
   const END_HOUR = 23;    // 23:00 (16 hourly rows: 07:00 -> 22:00..23:00)
@@ -14,23 +16,19 @@
   const SNAP_MINUTES = 15;
   const MIN_DURATION = 30;
 
+  // Exact 11 Official Google Calendar Event Colors (colorId 1..11)
   const COLOR_PALETTE = [
-    { hex: '#4F6DF5', name: 'כחול רגוע' },
-    { hex: '#3B9EE8', name: 'תכלת שמיים' },
-    { hex: '#2B8EAD', name: 'טורקיז' },
-    { hex: '#14B8A6', name: 'מנטה' },
-    { hex: '#2E9E76', name: 'ירוק מרווה' },
-    { hex: '#65A30D', name: 'ירוק זית' },
-    { hex: '#D99330', name: 'חרדל חמים' },
-    { hex: '#EA7D3A', name: 'כתום אפרסק' },
-    { hex: '#E06B58', name: 'אלמוג רך' },
-    { hex: '#E15B78', name: 'ורוד פטל' },
-    { hex: '#C85A8E', name: 'ורוד מעושן' },
-    { hex: '#A8488B', name: 'שזיף' },
-    { hex: '#8463C7', name: 'לבנדר' },
-    { hex: '#6366F1', name: 'אינדיגו' },
-    { hex: '#5C728A', name: 'אפור-כחול' },
-    { hex: '#8B735B', name: 'חום חמים' },
+    { colorId: '1', hex: '#7986CB', name: 'לבנדר' },
+    { colorId: '2', hex: '#33B679', name: 'מרווה' },
+    { colorId: '3', hex: '#8E24AA', name: 'ענבים' },
+    { colorId: '4', hex: '#E67C73', name: 'פלמינגו' },
+    { colorId: '5', hex: '#F6BF26', name: 'בננה' },
+    { colorId: '6', hex: '#F4511E', name: 'מנדרינה' },
+    { colorId: '7', hex: '#039BE5', name: 'טווס' },
+    { colorId: '8', hex: '#616161', name: 'גרפיט' },
+    { colorId: '9', hex: '#3F51B5', name: 'אוכמניות' },
+    { colorId: '10', hex: '#0B8043', name: 'בזיליקום' },
+    { colorId: '11', hex: '#D50000', name: 'עגבנייה' },
   ];
 
   const DEFAULT_SAMPLE_TAGS = [
@@ -390,6 +388,53 @@
   let canvasMaxZ = 10;
   let pendingRecurrenceAction = null;
   let editingEventOriginalRRuleStr = '';
+  let recentColors = loadRecentColors();
+
+  function loadRecentColors() {
+    try {
+      const raw = localStorage.getItem(RECENT_COLORS_KEY);
+      if (raw) {
+        const arr = JSON.parse(raw);
+        if (Array.isArray(arr)) {
+          return arr.filter((c) => typeof c === 'string' && /^#[0-9a-fA-F]{6}$/.test(c)).slice(0, MAX_RECENT_COLORS);
+        }
+      }
+    } catch (_) {}
+    return [];
+  }
+
+  function getOfficialColorId(hex) {
+    if (!hex) return null;
+    const norm = hex.trim().toLowerCase();
+    const match = COLOR_PALETTE.find((c) => c.hex.toLowerCase() === norm);
+    return match ? match.colorId : null;
+  }
+
+  function isOfficialPaletteColor(hex) {
+    return Boolean(getOfficialColorId(hex));
+  }
+
+  function recordRecentColor(hex) {
+    if (!hex || !/^#[0-9a-fA-F]{6}$/.test(hex.trim())) return;
+    const norm = hex.trim().toLowerCase();
+    if (isOfficialPaletteColor(norm)) return; // Official 11 colors are always in the main palette
+    recentColors = [norm, ...recentColors.filter((c) => c.toLowerCase() !== norm)].slice(0, MAX_RECENT_COLORS);
+    try {
+      localStorage.setItem(RECENT_COLORS_KEY, JSON.stringify(recentColors));
+    } catch (_) {}
+  }
+
+  function saveCustomEventColor(eventKey, hex) {
+    if (!eventKey) return;
+    if (!googleMeta.eventColors) googleMeta.eventColors = {};
+    if (hex && !isOfficialPaletteColor(hex)) {
+      googleMeta.eventColors[eventKey] = hex;
+      recordRecentColor(hex);
+    } else {
+      delete googleMeta.eventColors[eventKey];
+    }
+    saveGoogleMeta();
+  }
 
   let state = null;
   let currentDate = new Date(); // Focused date in calendar
@@ -429,11 +474,12 @@
             listMeta: parsed.listMeta && typeof parsed.listMeta === 'object' ? parsed.listMeta : {},
             calendarVisibility: parsed.calendarVisibility && typeof parsed.calendarVisibility === 'object' ? parsed.calendarVisibility : {},
             calendarColors: parsed.calendarColors && typeof parsed.calendarColors === 'object' ? parsed.calendarColors : {},
+            eventColors: parsed.eventColors && typeof parsed.eventColors === 'object' ? parsed.eventColors : {},
           };
         }
       }
     } catch (_) {}
-    return { metaVersion: 2, tags: null, taskMeta: {}, listMeta: {}, calendarVisibility: {}, calendarColors: {} };
+    return { metaVersion: 2, tags: null, taskMeta: {}, listMeta: {}, calendarVisibility: {}, calendarColors: {}, eventColors: {} };
   }
 
   function saveGoogleMeta() {
@@ -664,6 +710,30 @@
         const hasCustom = Boolean(googleMeta.calendarColors && googleMeta.calendarColors[cal.id]);
         const isEditingColor = editingCalendarColorId === cal.id;
 
+        const recentHtml = recentColors.length > 0
+          ? `
+            <div class="recent-colors-block">
+              <span class="recent-colors-label">צבעים אחרונים</span>
+              <div class="recent-colors-row">
+                ${recentColors
+                  .map(
+                    (rc) => `
+                      <button
+                        type="button"
+                        class="color-swatch ${rc.toLowerCase() === effColor.toLowerCase() ? 'selected' : ''}"
+                        style="background:${rc}"
+                        data-cal-pick-color="${escapeHtml(cal.id)}"
+                        data-hex="${rc}"
+                        title="צבע אחרון (${rc})"
+                      ></button>
+                    `
+                  )
+                  .join('')}
+              </div>
+            </div>
+          `
+          : '';
+
         const pickerHtml = isEditingColor
           ? `
             <div class="calendar-color-picker-panel" data-cal-color-panel="${escapeHtml(cal.id)}">
@@ -681,6 +751,7 @@
                   `
                 ).join('')}
               </div>
+              ${recentHtml}
               <div class="calendar-color-picker-footer">
                 <label class="cal-spectrum-inline">
                   <span class="spectrum-btn">
@@ -722,7 +793,7 @@
       .join('');
   }
 
-  function applyCustomCalendarColor(calId, hex) {
+  function applyCustomCalendarColor(calId, hex, skipDropdownRender = false) {
     if (!googleMeta.calendarColors) googleMeta.calendarColors = {};
     if (hex) {
       googleMeta.calendarColors[calId] = hex;
@@ -731,13 +802,26 @@
     }
     const cal = googleCalendars.find((c) => c.id === calId);
     const effective = getEffectiveCalendarColor(cal);
+    const evColors = googleMeta.eventColors || {};
     state.events.forEach((ev) => {
       if (ev.googleCalendarId === calId) {
-        ev.color = effective;
+        const hasExplicitEventColor = Boolean(
+          ev.googleColorId ||
+          evColors[ev.rawEventId || ev.id] ||
+          (ev.recurringEventId && evColors[ev.recurringEventId])
+        );
+        if (!hasExplicitEventColor) {
+          ev.color = effective;
+        }
       }
     });
     saveGoogleMeta();
-    renderCalendarsDropdown();
+    if (!skipDropdownRender) {
+      renderCalendarsDropdown();
+    } else {
+      const btn = document.querySelector(`[data-cal-color-toggle="${CSS.escape(calId)}"]`);
+      if (btn) btn.style.background = effective;
+    }
     renderCalendar();
   }
 
@@ -833,10 +917,22 @@
         };
       });
 
-      // Apply user's saved custom calendar colors over Google's default colors
+      // Apply saved custom spectrum colors:
+      // Priority: 1) custom per-event spectrum color -> 2) explicit Google colorId -> 3) custom calendar color -> 4) Google calendar color
+      const evColorsMap = googleMeta.eventColors || {};
+      const calColorsMap = googleMeta.calendarColors || {};
       const syncedEvents = (evResult.events || []).map((ev) => {
-        const customCol = googleMeta.calendarColors && ev.googleCalendarId && googleMeta.calendarColors[ev.googleCalendarId];
-        return customCol ? Object.assign({}, ev, { color: customCol }) : ev;
+        const customEvCol =
+          evColorsMap[ev.rawEventId || ev.id] ||
+          (ev.recurringEventId && evColorsMap[ev.recurringEventId]);
+        if (customEvCol) {
+          return Object.assign({}, ev, { color: customEvCol });
+        }
+        if (ev.googleColorId) {
+          return ev; // Keep explicit official Google Calendar color (1..11)
+        }
+        const customCalCol = ev.googleCalendarId && calColorsMap[ev.googleCalendarId];
+        return customCalCol ? Object.assign({}, ev, { color: customCalCol }) : ev;
       });
 
       // Merge Google Tasks with saved local metadata (tags, duration) + live linked Google Calendar events
@@ -2439,7 +2535,32 @@
 
     const normSelected = (selectedHex || COLOR_PALETTE[0].hex).toLowerCase();
     const isPreset = COLOR_PALETTE.some((c) => c.hex.toLowerCase() === normSelected);
+    const isRecent = recentColors.some((rc) => rc.toLowerCase() === normSelected);
     const inputId = `${containerId}_spectrum`;
+
+    const recentHtml = recentColors.length > 0
+      ? `
+        <div class="recent-colors-block">
+          <span class="recent-colors-label">צבעים אחרונים מהספקטרום</span>
+          <div class="recent-colors-row">
+            ${recentColors
+              .map(
+                (rc) => `
+                  <button
+                    type="button"
+                    class="color-swatch ${rc.toLowerCase() === normSelected ? 'selected' : ''}"
+                    style="background:${rc}"
+                    data-color="${rc}"
+                    title="צבע אחרון (${rc})"
+                    aria-label="צבע אחרון ${rc}"
+                  ></button>
+                `
+              )
+              .join('')}
+          </div>
+        </div>
+      `
+      : '';
 
     el.innerHTML = `
       <div class="color-swatches">
@@ -2456,8 +2577,9 @@
           `
         ).join('')}
       </div>
+      ${recentHtml}
       <div class="custom-color-row">
-        <span class="spectrum-btn ${!isPreset ? 'selected' : ''}" title="בחירת צבע חופשי מספקטרום הצבעים">
+        <span class="spectrum-btn ${!isPreset && !isRecent ? 'selected' : ''}" title="בחירת צבע חופשי מספקטרום הצבעים">
           <input type="color" id="${inputId}" value="${normSelected}" aria-label="בחירת צבע חופשי" />
         </span>
         <span class="custom-color-preview" style="background:${normSelected}"></span>
@@ -2488,6 +2610,11 @@
         el.querySelectorAll('.color-swatch').forEach((b) => b.classList.remove('selected'));
         if (spectrumWrap) spectrumWrap.classList.add('selected');
         if (previewDot) previewDot.style.background = hex;
+      });
+      colorInput.addEventListener('change', (ev) => {
+        const hex = ev.target.value;
+        recordRecentColor(hex);
+        renderColorSwatches(containerId, hex, onSelect);
       });
     }
   }
@@ -2863,7 +2990,10 @@
         .catch(() => {});
     }
 
-    selectedEventColor = ev ? ev.color : '#5C728A';
+    const defaultNewEventColor = isGoogleMode() && !isEdit && writableCals.length > 0
+      ? getEffectiveCalendarColor(writableCals.find((c) => c.id === calSelect.value) || writableCals[0])
+      : '#039BE5';
+    selectedEventColor = ev ? ev.color : defaultNewEventColor;
     renderColorSwatches('eventColorSwatches', selectedEventColor, (hex) => {
       selectedEventColor = hex;
     });
@@ -3465,13 +3595,19 @@
         saveGoogleMeta();
         renderCalendarsDropdown();
         renderCalendar();
+        return;
+      }
+      const spec = e.target.closest('[data-cal-spectrum]');
+      if (spec) {
+        recordRecentColor(spec.value);
+        applyCustomCalendarColor(spec.dataset.calSpectrum, spec.value, false);
       }
     });
 
     calDropdownListEl.addEventListener('input', (e) => {
       const spec = e.target.closest('[data-cal-spectrum]');
       if (spec) {
-        applyCustomCalendarColor(spec.dataset.calSpectrum, spec.value);
+        applyCustomCalendarColor(spec.dataset.calSpectrum, spec.value, true);
       }
     });
 
@@ -4245,6 +4381,8 @@
       const parsedStart = parseTimeString(timeStr);
       if (!title || !date || parsedStart === null) return;
       const startMinutes = clamp(parsedStart, START_HOUR * 60, END_HOUR * 60 - durationMinutes);
+      recordRecentColor(selectedEventColor);
+      const chosenOfficialColorId = getOfficialColorId(selectedEventColor);
 
       if (id) {
         const ev = state.events.find((x) => x.id === id);
@@ -4265,13 +4403,14 @@
               ev.startMinutes = startMinutes;
               ev.durationMinutes = durationMinutes;
               ev.color = selectedEventColor;
+              ev.googleColorId = chosenOfficialColorId;
               ev.notes = notes;
               renderAll();
 
               if (isGoogleMode()) {
                 const calId = ev.googleCalendarId || getPrimaryWritableCalendarId();
                 try {
-                  await window.GoogleSync.updateRecurringEvent(calId, snapshot, scope, {
+                  const res = await window.GoogleSync.updateRecurringEvent(calId, snapshot, scope, {
                     title,
                     date,
                     startMinutes,
@@ -4280,6 +4419,17 @@
                     color: selectedEventColor,
                     recurrence: ruleChanged ? recurrence : undefined,
                   });
+                  if (scope === 'this') {
+                    saveCustomEventColor(snapshot.rawEventId || snapshot.id, selectedEventColor);
+                  } else if (scope === 'all') {
+                    if (googleMeta.eventColors && snapshot.rawEventId) {
+                      delete googleMeta.eventColors[snapshot.rawEventId];
+                    }
+                    saveCustomEventColor(snapshot.recurringEventId || snapshot.id, selectedEventColor);
+                  } else {
+                    const nextSeriesKey = (res && res.id) || snapshot.recurringEventId || snapshot.rawEventId || snapshot.id;
+                    saveCustomEventColor(nextSeriesKey, selectedEventColor);
+                  }
                   showToast(
                     scope === 'this'
                       ? 'האירוע עודכן'
@@ -4325,6 +4475,7 @@
         ev.startMinutes = startMinutes;
         ev.durationMinutes = durationMinutes;
         ev.color = selectedEventColor;
+        ev.googleColorId = chosenOfficialColorId;
         ev.notes = notes;
         if (recurrence.length > 0) {
           ev.isRecurring = true;
@@ -4332,6 +4483,7 @@
         }
         if (isGoogleMode()) {
           const calId = ev.googleCalendarId || getPrimaryWritableCalendarId();
+          saveCustomEventColor(ev.rawEventId || ev.id, selectedEventColor);
           window.GoogleSync.updateCalendarEvent(calId, ev.rawEventId || ev.id, {
             title: ev.title,
             date: ev.date,
@@ -4366,6 +4518,7 @@
           startMinutes,
           durationMinutes,
           color: selectedEventColor,
+          googleColorId: chosenOfficialColorId,
           notes,
         };
         state.events.push(newEv);
@@ -4384,6 +4537,8 @@
             .then((created) => {
               if (created && created.id) {
                 newEv.id = created.id;
+                newEv.rawEventId = created.id;
+                saveCustomEventColor(created.id, selectedEventColor);
                 if (isRec) {
                   syncFromGoogle(true);
                 } else {
@@ -4493,6 +4648,7 @@
       const id = document.getElementById('listEditId').value;
       const name = document.getElementById('listNameInput').value.trim();
       if (!name) return;
+      recordRecentColor(selectedListColor);
 
       if (id) {
         const list = getListById(id);
@@ -4571,6 +4727,7 @@
       const id = document.getElementById('tagEditId').value;
       const name = document.getElementById('tagNameInput').value.trim();
       if (!name) return;
+      recordRecentColor(selectedTagColor);
 
       if (id) {
         const tag = getTagById(id);

@@ -435,6 +435,7 @@
             startMinutes,
             durationMinutes,
             color: evColor,
+            googleColorId: ev.colorId || null,
             notes: [ev.location, ev.description].filter(Boolean).join(' · '),
           });
         } else if (ev.start && ev.start.date) {
@@ -464,6 +465,7 @@
               startMinutes: 0,
               durationMinutes: 60,
               color: evColor,
+              googleColorId: ev.colorId || null,
               notes: [ev.location, ev.description].filter(Boolean).join(' · '),
             });
             cur.setDate(cur.getDate() + 1);
@@ -543,6 +545,15 @@
     );
   }
 
+  function findExactGoogleColorId(hex) {
+    if (!hex) return null;
+    const norm = hex.trim().toLowerCase();
+    for (const [id, cHex] of Object.entries(GOOGLE_EVENT_COLORS)) {
+      if (cHex.toLowerCase() === norm) return id;
+    }
+    return null;
+  }
+
   async function createCalendarEvent(calendarId, { title, date, startMinutes, durationMinutes, notes, color, recurrence, dashboardTaskId, dashboardListId }) {
     const tz = getLocalTimeZone();
     const body = {
@@ -555,7 +566,8 @@
       body.recurrence = recurrence;
     }
     if (color) {
-      const colorId = findClosestGoogleColorId(color);
+      const exactId = findExactGoogleColorId(color);
+      const colorId = exactId || findClosestGoogleColorId(color);
       if (colorId) body.colorId = colorId;
     }
     if (dashboardTaskId) {
@@ -586,7 +598,8 @@
       body.recurrence = Array.isArray(recurrence) ? recurrence : [];
     }
     if (color) {
-      const colorId = findClosestGoogleColorId(color);
+      const exactId = findExactGoogleColorId(color);
+      const colorId = exactId || findClosestGoogleColorId(color);
       if (colorId) body.colorId = colorId;
     }
     return apiFetch(
