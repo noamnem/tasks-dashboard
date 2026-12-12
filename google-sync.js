@@ -422,6 +422,10 @@
 
           events.push({
             id: ev.id,
+            rawEventId: ev.id,
+            recurringEventId: ev.recurringEventId || null,
+            isRecurring: Boolean(ev.recurringEventId),
+            originalStartTime: ev.originalStartTime || null,
             googleCalendarId: cal.id,
             calendarName: cal.summary,
             writable: cal.writable,
@@ -448,6 +452,9 @@
             events.push({
               id: guard === 0 ? ev.id : `${ev.id}_d${guard}`,
               rawEventId: ev.id,
+              recurringEventId: ev.recurringEventId || null,
+              isRecurring: Boolean(ev.recurringEventId),
+              originalStartTime: ev.originalStartTime || null,
               googleCalendarId: cal.id,
               calendarName: cal.summary,
               writable: cal.writable,
@@ -469,13 +476,84 @@
     return { events, linkedTaskBlocks };
   }
 
-  async function createCalendarEvent(calendarId, { title, date, startMinutes, durationMinutes, notes, color, dashboardTaskId, dashboardListId }) {
+  function getLocalTimeZone() {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Jerusalem';
+    } catch (_) {
+      return 'Asia/Jerusalem';
+    }
+  }
+
+  function shiftDateKey(dateKey, deltaDays) {
+    const [y, m, d] = dateKey.split('-').map(Number);
+    const dt = new Date(y, m - 1, d + deltaDays);
+    return toDateKey(dt);
+  }
+
+  function diffDaysBetweenKeys(fromKey, toKey) {
+    const [y1, m1, d1] = fromKey.split('-').map(Number);
+    const [y2, m2, d2] = toKey.split('-').map(Number);
+    const utc1 = Date.UTC(y1, m1 - 1, d1);
+    const utc2 = Date.UTC(y2, m2 - 1, d2);
+    return Math.round((utc2 - utc1) / 86400000);
+  }
+
+  function getRRuleDayCode(dateKey) {
+    const [y, m, d] = dateKey.split('-').map(Number);
+    const codes = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
+    return codes[new Date(y, m - 1, d).getDay()];
+  }
+
+  function truncateRecurrenceBeforeDate(recurrenceArr, splitDateKey) {
+    const prevKey = shiftDateKey(splitDateKey, -1);
+    const untilStamp = `${prevKey.replace(/-/g, '')}T235959Z`;
+    return (recurrenceArr || []).map((line) => {
+      if (!line.startsWith('RRULE:')) return line;
+      const body = line
+        .slice(6)
+        .split(';')
+        .filter((part) => part && !part.startsWith('UNTIL=') && !part.startsWith('COUNT='));
+      body.push(`UNTIL=${untilStamp}`);
+      return `RRULE:${body.join(';')}`;
+    });
+  }
+
+  function adjustRecurrenceForShiftedDay(recurrenceArr, oldDateKey, newDateKey, stripCount = false) {
+    const oldCode = getRRuleDayCode(oldDateKey);
+    const newCode = getRRuleDayCode(newDateKey);
+    return (recurrenceArr || []).map((line) => {
+      if (!line.startsWith('RRULE:')) return line;
+      const parts = line
+        .slice(6)
+        .split(';')
+        .filter((part) => part && (!stripCount || !part.startsWith('COUNT=')))
+        .map((part) => {
+          if (oldCode !== newCode && part === `BYDAY=${oldCode}`) {
+            return `BYDAY=${newCode}`;
+          }
+          return part;
+        });
+      return `RRULE:${parts.join(';')}`;
+    });
+  }
+
+  async function fetchCalendarEvent(calendarId, eventId) {
+    return apiFetch(
+      `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(eventId)}`
+    );
+  }
+
+  async function createCalendarEvent(calendarId, { title, date, startMinutes, durationMinutes, notes, color, recurrence, dashboardTaskId, dashboardListId }) {
+    const tz = getLocalTimeZone();
     const body = {
       summary: title,
       description: notes || '',
-      start: { dateTime: toLocalIsoDateTime(date, startMinutes) },
-      end: { dateTime: toLocalIsoDateTime(date, startMinutes + (durationMinutes || 60)) },
+      start: { dateTime: toLocalIsoDateTime(date, startMinutes), timeZone: tz },
+      end: { dateTime: toLocalIsoDateTime(date, startMinutes + (durationMinutes || 60)), timeZone: tz },
     };
+    if (Array.isArray(recurrence) && recurrence.length > 0) {
+      body.recurrence = recurrence;
+    }
     if (color) {
       const colorId = findClosestGoogleColorId(color);
       if (colorId) body.colorId = colorId;
@@ -494,14 +572,18 @@
     });
   }
 
-  async function updateCalendarEvent(calendarId, eventId, { title, date, startMinutes, durationMinutes, notes, color }) {
+  async function updateCalendarEvent(calendarId, eventId, { title, date, startMinutes, durationMinutes, notes, color, recurrence }) {
+    const tz = getLocalTimeZone();
     const body = {};
     if (title !== undefined) body.summary = title;
     if (notes !== undefined) body.description = notes;
     if (date !== undefined && startMinutes !== undefined) {
       const dur = durationMinutes || 60;
-      body.start = { dateTime: toLocalIsoDateTime(date, startMinutes) };
-      body.end = { dateTime: toLocalIsoDateTime(date, startMinutes + dur) };
+      body.start = { dateTime: toLocalIsoDateTime(date, startMinutes), timeZone: tz };
+      body.end = { dateTime: toLocalIsoDateTime(date, startMinutes + dur), timeZone: tz };
+    }
+    if (recurrence !== undefined) {
+      body.recurrence = Array.isArray(recurrence) ? recurrence : [];
     }
     if (color) {
       const colorId = findClosestGoogleColorId(color);
@@ -521,6 +603,123 @@
       `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(eventId)}`,
       { method: 'DELETE' }
     );
+  }
+
+  async function updateRecurringEvent(calendarId, instanceEv, scope, updates) {
+    const instanceId = instanceEv.rawEventId || instanceEv.id;
+    const masterId = instanceEv.recurringEventId;
+
+    if (scope === 'this' || !masterId) {
+      return updateCalendarEvent(calendarId, instanceId, {
+        title: updates.title,
+        date: updates.date,
+        startMinutes: updates.startMinutes,
+        durationMinutes: updates.durationMinutes,
+        notes: updates.notes,
+        color: updates.color,
+      });
+    }
+
+    const master = await fetchCalendarEvent(calendarId, masterId);
+    const masterStartDt = master.start && master.start.dateTime ? new Date(master.start.dateTime) : null;
+    const masterStartKey = masterStartDt
+      ? toDateKey(masterStartDt)
+      : (master.start && master.start.date) || instanceEv.date;
+
+    const origInstanceKey =
+      instanceEv.originalStartTime && instanceEv.originalStartTime.dateTime
+        ? toDateKey(new Date(instanceEv.originalStartTime.dateTime))
+        : (instanceEv.originalStartTime && instanceEv.originalStartTime.date) || instanceEv.date;
+
+    // Effective scope: 'following' on the very first occurrence is equivalent to updating the whole series
+    const effectiveScope = scope === 'following' && origInstanceKey <= masterStartKey ? 'all' : scope;
+
+    if (effectiveScope === 'all') {
+      const targetDate = updates.date !== undefined ? updates.date : instanceEv.date;
+      const dayDelta = diffDaysBetweenKeys(instanceEv.date, targetDate);
+      const newMasterDate = shiftDateKey(masterStartKey, dayDelta);
+
+      const newStartMinutes =
+        updates.startMinutes !== undefined
+          ? updates.startMinutes
+          : masterStartDt
+            ? masterStartDt.getHours() * 60 + masterStartDt.getMinutes()
+            : instanceEv.startMinutes;
+
+      const newDuration = updates.durationMinutes !== undefined ? updates.durationMinutes : instanceEv.durationMinutes;
+
+      let nextRecurrence = updates.recurrence;
+      if (nextRecurrence === undefined && Array.isArray(master.recurrence)) {
+        nextRecurrence = adjustRecurrenceForShiftedDay(master.recurrence, instanceEv.date, targetDate, false);
+      }
+
+      return updateCalendarEvent(calendarId, masterId, {
+        title: updates.title !== undefined ? updates.title : master.summary,
+        date: newMasterDate,
+        startMinutes: newStartMinutes,
+        durationMinutes: newDuration,
+        notes: updates.notes !== undefined ? updates.notes : master.description,
+        color: updates.color,
+        recurrence: nextRecurrence,
+      });
+    }
+
+    // Scope === 'following' (mid-series split):
+    // 1. Truncate old master series with UNTIL on the day before this occurrence
+    if (Array.isArray(master.recurrence) && master.recurrence.length > 0) {
+      const truncated = truncateRecurrenceBeforeDate(master.recurrence, origInstanceKey);
+      await updateCalendarEvent(calendarId, masterId, { recurrence: truncated });
+    }
+
+    // 2. Create new continuation series starting at the updated date & time
+    const targetDate = updates.date !== undefined ? updates.date : instanceEv.date;
+    const targetStart = updates.startMinutes !== undefined ? updates.startMinutes : instanceEv.startMinutes;
+    const targetDur = updates.durationMinutes !== undefined ? updates.durationMinutes : instanceEv.durationMinutes;
+    let nextRecurrence = updates.recurrence;
+    if (nextRecurrence === undefined && Array.isArray(master.recurrence)) {
+      nextRecurrence = adjustRecurrenceForShiftedDay(master.recurrence, instanceEv.date, targetDate, true);
+    }
+
+    return createCalendarEvent(calendarId, {
+      title: updates.title !== undefined ? updates.title : instanceEv.title,
+      date: targetDate,
+      startMinutes: targetStart,
+      durationMinutes: targetDur,
+      notes: updates.notes !== undefined ? updates.notes : (master.description || ''),
+      color: updates.color || instanceEv.color,
+      recurrence: nextRecurrence,
+    });
+  }
+
+  async function deleteRecurringEvent(calendarId, instanceEv, scope) {
+    const instanceId = instanceEv.rawEventId || instanceEv.id;
+    const masterId = instanceEv.recurringEventId;
+
+    if (scope === 'this' || !masterId) {
+      return deleteCalendarEvent(calendarId, instanceId);
+    }
+    if (scope === 'all') {
+      return deleteCalendarEvent(calendarId, masterId);
+    }
+
+    // Scope === 'following'
+    const master = await fetchCalendarEvent(calendarId, masterId);
+    const masterStartDt = master.start && master.start.dateTime ? new Date(master.start.dateTime) : null;
+    const masterStartKey = masterStartDt
+      ? toDateKey(masterStartDt)
+      : (master.start && master.start.date) || instanceEv.date;
+
+    const origInstanceKey =
+      instanceEv.originalStartTime && instanceEv.originalStartTime.dateTime
+        ? toDateKey(new Date(instanceEv.originalStartTime.dateTime))
+        : (instanceEv.originalStartTime && instanceEv.originalStartTime.date) || instanceEv.date;
+
+    if (origInstanceKey <= masterStartKey || !Array.isArray(master.recurrence) || master.recurrence.length === 0) {
+      return deleteCalendarEvent(calendarId, masterId);
+    }
+
+    const truncated = truncateRecurrenceBeforeDate(master.recurrence, origInstanceKey);
+    return updateCalendarEvent(calendarId, masterId, { recurrence: truncated });
   }
 
   // =========================================================================
@@ -627,9 +826,12 @@
     signOut,
     fetchCalendars,
     fetchEventsForCalendars,
+    fetchCalendarEvent,
     createCalendarEvent,
     updateCalendarEvent,
     deleteCalendarEvent,
+    updateRecurringEvent,
+    deleteRecurringEvent,
     fetchTaskLists,
     fetchTasksForLists,
     createTaskList,

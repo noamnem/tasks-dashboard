@@ -56,7 +56,11 @@
       `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"></rect><rect x="14" y="3" width="7" height="7" rx="1.5"></rect><rect x="3" y="14" width="7" height="7" rx="1.5"></rect><rect x="14" y="14" width="7" height="7" rx="1.5"></rect></svg>`,
     undo: (size = 12) =>
       `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 14 4 9 9 4"></polyline><path d="M20 20v-7a4 4 0 0 0-4-4H4"></path></svg>`,
+    repeat: (size = 11) =>
+      `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="17 1 21 5 17 9"></polyline><path d="M3 11V9a4 4 0 0 1 4-4h14"></path><polyline points="7 23 3 19 7 15"></polyline><path d="M21 13v2a4 4 0 0 1-4 4H3"></path></svg>`,
   };
+
+  const RRULE_DAY_CODES = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
 
   const DAY_SHORT_HE = ['יום א׳', 'יום ב׳', 'יום ג׳', 'יום ד׳', 'יום ה׳', 'יום ו׳', 'שבת'];
   const DAY_FULL_HE = ['יום ראשון', 'יום שני', 'יום שלישי', 'יום רביעי', 'יום חמישי', 'יום שישי', 'יום שבת'];
@@ -384,6 +388,8 @@
   let syncedRangeEnd = null;
   let editingCalendarColorId = null;
   let canvasMaxZ = 10;
+  let pendingRecurrenceAction = null;
+  let editingEventOriginalRRuleStr = '';
 
   let state = null;
   let currentDate = new Date(); // Focused date in calendar
@@ -1492,6 +1498,7 @@
             id: ev.id,
             title: ev.title,
             allDay: Boolean(ev.allDay),
+            isRecurring: Boolean(ev.isRecurring || ev.recurringEventId),
             writable: ev.writable !== false,
             startMinutes: ev.allDay ? -1 : ev.startMinutes,
             color: ev.color || '#5C728A',
@@ -1536,6 +1543,9 @@
                 .join('')}</div>`
             : '';
           const timeLabel = item.allDay ? 'כל היום' : formatMinutes(item.startMinutes);
+          const repeatIconHtml = item.isRecurring
+            ? `<span class="month-repeat-icon" title="אירוע מחזורי">${ICONS.repeat(10)}</span>`
+            : '';
           return `
             <div
               class="month-pill ${item.completed ? 'is-completed' : ''}"
@@ -1546,6 +1556,7 @@
               title="${escapeHtml(item.title)} (${timeLabel})"
             >
               <div class="month-pill-main">
+                ${repeatIconHtml}
                 <span class="month-pill-time">${timeLabel}</span>
                 <span class="month-pill-title">${item.itemType === 'task' ? (item.completed ? '✓ ' : '• ') : ''}${escapeHtml(item.title)}</span>
               </div>
@@ -1689,6 +1700,7 @@
             itemType: 'event',
             id: ev.id,
             title: ev.title,
+            isRecurring: Boolean(ev.isRecurring || ev.recurringEventId),
             writable: ev.writable !== false,
             startMinutes: ev.startMinutes,
             durationMinutes: ev.durationMinutes || 60,
@@ -1743,7 +1755,9 @@
 
         const unscheduleBtnHtml = item.itemType === 'task'
           ? `<button type="button" class="cal-unschedule-btn" data-action="unschedule-task" data-task-id="${item.id}" title="הסר מהיומן (המשימה תישאר ברשימה)" aria-label="הסר מהיומן">${ICONS.undo(12)}</button>`
-          : '';
+          : item.isRecurring
+            ? `<span class="cal-repeat-icon" title="אירוע מחזורי">${ICONS.repeat(11)}</span>`
+            : '';
 
         const calTagsHtml = item.itemType === 'task' && item.tags && item.tags.length > 0
           ? `<div class="cal-item-tags">${item.tags
@@ -2208,11 +2222,51 @@
       return;
     }
 
-    const prevDate = ev.date;
-    const prevStart = ev.startMinutes;
-
     const dur = ev.durationMinutes || 60;
     const clampedStart = clamp(startMinutes, START_HOUR * 60, END_HOUR * 60 - dur);
+
+    // If recurring event, prompt the 3-option scope modal (this / following / all)
+    if (ev.isRecurring || ev.recurringEventId) {
+      askRecurrenceScope(
+        'הזזת אירוע מחזורי',
+        'אירוע זה הוא חלק מסדרה מחזורית. על אילו אירועים להחיל את השינוי?',
+        async (scope) => {
+          const snapshot = { ...ev };
+          ev.date = dateKey;
+          ev.startMinutes = clampedStart;
+          renderAll();
+
+          if (isGoogleMode()) {
+            const calId = ev.googleCalendarId || getPrimaryWritableCalendarId();
+            try {
+              await window.GoogleSync.updateRecurringEvent(calId, snapshot, scope, {
+                date: dateKey,
+                startMinutes: clampedStart,
+                durationMinutes: dur,
+              });
+              showToast(
+                scope === 'this'
+                  ? `האירוע הועבר ל${formatShortScheduleHe(dateKey, clampedStart)}`
+                  : scope === 'following'
+                    ? 'האירוע והבאים אחריו עודכנו'
+                    : 'כל האירועים בסדרה עודכנו'
+              );
+              await syncFromGoogle(true);
+            } catch (err) {
+              handleGoogleApiError(err, 'לא הצלחתי לעדכן את האירוע המחזורי ב-Google Calendar');
+              await syncFromGoogle(true);
+            }
+          } else {
+            applyLocalRecurringMove(snapshot, scope, dateKey, clampedStart, dur);
+          }
+        },
+        () => renderAll()
+      );
+      return;
+    }
+
+    const prevDate = ev.date;
+    const prevStart = ev.startMinutes;
 
     ev.date = dateKey;
     ev.startMinutes = clampedStart;
@@ -2246,6 +2300,28 @@
       },
       'ביטול'
     );
+  }
+
+  function applyLocalRecurringMove(origEv, scope, newDate, newStart, newDur) {
+    const groupId = origEv.recurringEventId;
+    if (scope === 'this' || !groupId) {
+      saveState();
+      renderAll();
+      return;
+    }
+    const dayDelta = Math.round((parseDateKey(newDate) - parseDateKey(origEv.date)) / 86400000);
+    state.events.forEach((item) => {
+      if (item.recurringEventId !== groupId) return;
+      if (scope === 'following' && item.date < origEv.date) return;
+      if (item.id !== origEv.id) {
+        item.date = toDateKey(addDays(parseDateKey(item.date), dayDelta));
+        item.startMinutes = newStart;
+        item.durationMinutes = newDur;
+      }
+    });
+    saveState();
+    renderAll();
+    showToast(scope === 'following' ? 'האירוע והבאים אחריו עודכנו' : 'כל הסדרה עודכנה');
   }
 
   function moveTaskToList(taskId, targetListId, beforeTaskId = null) {
@@ -2572,6 +2648,157 @@
     }, 50);
   }
 
+  // =========================================================================
+  // Recurrence Form (RRULE Builder / Parser) & 3-Option Scope Modal
+  // =========================================================================
+
+  function updateRecurrenceFormUI() {
+    const preset = document.getElementById('eventRecurrenceSelect').value;
+    const customBox = document.getElementById('customRecurrenceBox');
+    customBox.hidden = preset !== 'custom';
+
+    const freq = document.getElementById('recFreqSelect').value;
+    document.getElementById('recWeekdaysWrap').hidden = freq !== 'WEEKLY';
+
+    const endType = document.querySelector('input[name="recEndType"]:checked')?.value || 'never';
+    document.getElementById('recEndDateInput').disabled = endType !== 'until';
+    document.getElementById('recEndCountInput').disabled = endType !== 'count';
+  }
+
+  function resetRecurrenceForm(dateKey) {
+    document.getElementById('eventRecurrenceSelect').value = 'none';
+    document.getElementById('recIntervalInput').value = '1';
+    document.getElementById('recFreqSelect').value = 'WEEKLY';
+
+    const dayIdx = parseDateKey(dateKey || toDateKey(currentDate)).getDay();
+    const defaultDayCode = RRULE_DAY_CODES[dayIdx];
+    document.querySelectorAll('[data-rec-day]').forEach((btn) => {
+      btn.classList.toggle('selected', btn.dataset.recDay === defaultDayCode);
+    });
+
+    const neverRadio = document.querySelector('input[name="recEndType"][value="never"]');
+    if (neverRadio) neverRadio.checked = true;
+    document.getElementById('recEndDateInput').value = toDateKey(addDays(parseDateKey(dateKey || toDateKey(currentDate)), 60));
+    document.getElementById('recEndCountInput').value = '10';
+    editingEventOriginalRRuleStr = '';
+    updateRecurrenceFormUI();
+  }
+
+  function applyRRuleToForm(recurrenceArr, fallbackDateKey) {
+    resetRecurrenceForm(fallbackDateKey);
+    const ruleLine = (recurrenceArr || []).find((l) => l.startsWith('RRULE:'));
+    if (!ruleLine) return;
+
+    editingEventOriginalRRuleStr = ruleLine;
+    const parts = {};
+    ruleLine
+      .slice(6)
+      .split(';')
+      .forEach((kv) => {
+        const [k, v] = kv.split('=');
+        if (k && v) parts[k.toUpperCase()] = v;
+      });
+
+    const freq = parts.FREQ || 'WEEKLY';
+    const interval = Number(parts.INTERVAL) || 1;
+    const byday = parts.BYDAY ? parts.BYDAY.split(',').map((s) => s.trim()) : [];
+    const hasEnd = Boolean(parts.UNTIL || parts.COUNT);
+    const dayCode = RRULE_DAY_CODES[parseDateKey(fallbackDateKey || toDateKey(currentDate)).getDay()];
+
+    // Detect clean presets first
+    if (!hasEnd && freq === 'DAILY' && interval === 1) {
+      document.getElementById('eventRecurrenceSelect').value = 'daily';
+    } else if (!hasEnd && freq === 'WEEKLY' && interval === 1 && (byday.length === 0 || (byday.length === 1 && byday[0] === dayCode))) {
+      document.getElementById('eventRecurrenceSelect').value = 'weekly';
+    } else if (!hasEnd && freq === 'WEEKLY' && interval === 2 && (byday.length === 0 || (byday.length === 1 && byday[0] === dayCode))) {
+      document.getElementById('eventRecurrenceSelect').value = 'biweekly';
+    } else if (!hasEnd && freq === 'MONTHLY' && interval === 1 && byday.length === 0) {
+      document.getElementById('eventRecurrenceSelect').value = 'monthly';
+    } else if (!hasEnd && freq === 'YEARLY' && interval === 1) {
+      document.getElementById('eventRecurrenceSelect').value = 'yearly';
+    } else {
+      document.getElementById('eventRecurrenceSelect').value = 'custom';
+      document.getElementById('recIntervalInput').value = String(interval);
+      document.getElementById('recFreqSelect').value = freq;
+      if (byday.length > 0) {
+        document.querySelectorAll('[data-rec-day]').forEach((btn) => {
+          btn.classList.toggle('selected', byday.includes(btn.dataset.recDay));
+        });
+      }
+      if (parts.UNTIL) {
+        const m = parts.UNTIL.match(/^(\d{4})(\d{2})(\d{2})/);
+        if (m) {
+          const untilRadio = document.querySelector('input[name="recEndType"][value="until"]');
+          if (untilRadio) untilRadio.checked = true;
+          document.getElementById('recEndDateInput').value = `${m[1]}-${m[2]}-${m[3]}`;
+        }
+      } else if (parts.COUNT) {
+        const countRadio = document.querySelector('input[name="recEndType"][value="count"]');
+        if (countRadio) countRadio.checked = true;
+        document.getElementById('recEndCountInput').value = String(Number(parts.COUNT) || 10);
+      }
+    }
+    updateRecurrenceFormUI();
+  }
+
+  function buildRecurrenceFromForm(dateKey) {
+    const preset = document.getElementById('eventRecurrenceSelect').value;
+    if (!preset || preset === 'none') return [];
+
+    const dayCode = RRULE_DAY_CODES[parseDateKey(dateKey || toDateKey(currentDate)).getDay()];
+    if (preset === 'daily') return ['RRULE:FREQ=DAILY'];
+    if (preset === 'weekly') return [`RRULE:FREQ=WEEKLY;BYDAY=${dayCode}`];
+    if (preset === 'biweekly') return [`RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=${dayCode}`];
+    if (preset === 'monthly') return ['RRULE:FREQ=MONTHLY'];
+    if (preset === 'yearly') return ['RRULE:FREQ=YEARLY'];
+
+    // Custom RRULE
+    const freq = document.getElementById('recFreqSelect').value || 'WEEKLY';
+    const interval = clamp(Number(document.getElementById('recIntervalInput').value) || 1, 1, 99);
+    const pieces = [`FREQ=${freq}`];
+    if (interval > 1) pieces.push(`INTERVAL=${interval}`);
+
+    if (freq === 'WEEKLY') {
+      const selectedDays = Array.from(document.querySelectorAll('[data-rec-day].selected')).map((b) => b.dataset.recDay);
+      if (selectedDays.length > 0) {
+        pieces.push(`BYDAY=${selectedDays.join(',')}`);
+      } else {
+        pieces.push(`BYDAY=${dayCode}`);
+      }
+    }
+
+    const endType = document.querySelector('input[name="recEndType"]:checked')?.value || 'never';
+    if (endType === 'until') {
+      const endDate = document.getElementById('recEndDateInput').value;
+      if (endDate) {
+        pieces.push(`UNTIL=${endDate.replace(/-/g, '')}T235959Z`);
+      }
+    } else if (endType === 'count') {
+      const count = clamp(Number(document.getElementById('recEndCountInput').value) || 10, 1, 365);
+      pieces.push(`COUNT=${count}`);
+    }
+
+    return [`RRULE:${pieces.join(';')}`];
+  }
+
+  function askRecurrenceScope(title, subtitle, onConfirm, onCancel = null) {
+    document.getElementById('recurrenceScopeTitle').textContent = title;
+    document.getElementById('recurrenceScopeSubtitle').textContent = subtitle;
+    const defaultRadio = document.querySelector('input[name="recurrenceScope"][value="this"]');
+    if (defaultRadio) defaultRadio.checked = true;
+    pendingRecurrenceAction = { onConfirm, onCancel };
+    openModal('recurrenceScopeModal');
+  }
+
+  function cancelRecurrenceScope() {
+    const pending = pendingRecurrenceAction;
+    pendingRecurrenceAction = null;
+    closeModal('recurrenceScopeModal');
+    if (pending && typeof pending.onCancel === 'function') {
+      pending.onCancel();
+    }
+  }
+
   function openEventModal(eventId = null, prefillDate = null, prefillStartMinutes = null) {
     const isEdit = Boolean(eventId);
     const ev = isEdit ? state.events.find((e) => e.id === eventId) : null;
@@ -2581,10 +2808,13 @@
       return;
     }
 
-    document.getElementById('eventModalTitle').textContent = isEdit ? 'עריכת פגישה' : 'פגישה חדשה';
+    const eventDateKey = ev ? ev.date : (prefillDate || toDateKey(currentDate));
+    document.getElementById('eventModalTitle').textContent = isEdit
+      ? (ev && (ev.isRecurring || ev.recurringEventId) ? 'עריכת פגישה מחזורית' : 'עריכת פגישה')
+      : 'פגישה חדשה';
     document.getElementById('eventEditId').value = ev ? ev.id : '';
     document.getElementById('eventTitleInput').value = ev ? ev.title : '';
-    document.getElementById('eventDateInput').value = ev ? ev.date : (prefillDate || toDateKey(currentDate));
+    document.getElementById('eventDateInput').value = eventDateKey;
     document.getElementById('eventTimeInput').value = ev
       ? formatMinutes(ev.startMinutes)
       : formatMinutes(prefillStartMinutes ?? 10 * 60);
@@ -2613,6 +2843,25 @@
       durSelect.appendChild(opt);
     }
     durSelect.value = durVal;
+
+    // Recurrence form state
+    resetRecurrenceForm(eventDateKey);
+    if (ev && Array.isArray(ev.recurrence) && ev.recurrence.length > 0) {
+      applyRRuleToForm(ev.recurrence, eventDateKey);
+    } else if (ev && ev.recurringEventId && isGoogleMode()) {
+      // Load master series RRULE from Google Calendar on demand
+      const calId = ev.googleCalendarId || getPrimaryWritableCalendarId();
+      const targetEvId = ev.id;
+      window.GoogleSync.fetchCalendarEvent(calId, ev.recurringEventId)
+        .then((master) => {
+          if (document.getElementById('eventEditId').value !== targetEvId) return;
+          if (master && Array.isArray(master.recurrence)) {
+            ev.recurrence = master.recurrence;
+            applyRRuleToForm(master.recurrence, eventDateKey);
+          }
+        })
+        .catch(() => {});
+    }
 
     selectedEventColor = ev ? ev.color : '#5C728A';
     renderColorSwatches('eventColorSwatches', selectedEventColor, (hex) => {
@@ -2761,6 +3010,36 @@
             if (isGoogleMode() && ev.writable === false) {
               showToast('אירוע זה נמצא ביומן לצפייה בלבד');
               renderAll();
+              return;
+            }
+            if (ev.isRecurring || ev.recurringEventId) {
+              askRecurrenceScope(
+                'שינוי אורך אירוע מחזורי',
+                'אירוע זה הוא חלק מסדרה מחזורית. על אילו אירועים להחיל את שינוי אורך הזמן?',
+                async (scope) => {
+                  const snapshot = { ...ev };
+                  ev.durationMinutes = newDuration;
+                  renderAll();
+                  if (isGoogleMode()) {
+                    const calId = ev.googleCalendarId || getPrimaryWritableCalendarId();
+                    try {
+                      await window.GoogleSync.updateRecurringEvent(calId, snapshot, scope, {
+                        date: ev.date,
+                        startMinutes: ev.startMinutes,
+                        durationMinutes: newDuration,
+                      });
+                      showToast(`אורך הזמן עודכן ל-${formatDurationHe(newDuration)}`);
+                      await syncFromGoogle(true);
+                    } catch (err) {
+                      handleGoogleApiError(err, 'לא הצלחתי לעדכן את אורך הפגישה ב-Google');
+                      await syncFromGoogle(true);
+                    }
+                  } else {
+                    applyLocalRecurringMove(snapshot, scope, ev.date, ev.startMinutes, newDuration);
+                  }
+                },
+                () => renderAll()
+              );
               return;
             }
             ev.durationMinutes = newDuration;
@@ -3328,11 +3607,19 @@
       // Close modal buttons & backdrop
       const closeBtn = e.target.closest('[data-close-modal]');
       if (closeBtn) {
-        closeModal(closeBtn.dataset.closeModal);
+        if (closeBtn.dataset.closeModal === 'recurrenceScopeModal') {
+          cancelRecurrenceScope();
+        } else {
+          closeModal(closeBtn.dataset.closeModal);
+        }
         return;
       }
       if (e.target.classList.contains('modal-backdrop')) {
-        closeModal(e.target.id);
+        if (e.target.id === 'recurrenceScopeModal') {
+          cancelRecurrenceScope();
+        } else {
+          closeModal(e.target.id);
+        }
         return;
       }
 
@@ -3914,7 +4201,37 @@
       deleteTask(id);
     });
 
-    // 11. Event Modal Form Submit & Delete
+    // 11. Event Modal Recurrence Controls, Form Submit & Delete
+    document.getElementById('eventRecurrenceSelect').addEventListener('change', updateRecurrenceFormUI);
+    document.getElementById('recFreqSelect').addEventListener('change', updateRecurrenceFormUI);
+    document.querySelectorAll('input[name="recEndType"]').forEach((r) => {
+      r.addEventListener('change', updateRecurrenceFormUI);
+    });
+    document.getElementById('recWeekdaysGroup').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-rec-day]');
+      if (!btn) return;
+      btn.classList.toggle('selected');
+      // Keep at least one day selected
+      if (document.querySelectorAll('[data-rec-day].selected').length === 0) {
+        btn.classList.add('selected');
+      }
+    });
+
+    document.getElementById('recurrenceScopeForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const scope = document.querySelector('input[name="recurrenceScope"]:checked')?.value || 'this';
+      const pending = pendingRecurrenceAction;
+      pendingRecurrenceAction = null;
+      closeModal('recurrenceScopeModal');
+      if (pending && typeof pending.onConfirm === 'function') {
+        pending.onConfirm(scope);
+      }
+    });
+
+    document.getElementById('btnCancelRecurrenceScope').addEventListener('click', () => {
+      cancelRecurrenceScope();
+    });
+
     document.getElementById('eventForm').addEventListener('submit', (e) => {
       e.preventDefault();
       const id = document.getElementById('eventEditId').value;
@@ -3923,6 +4240,7 @@
       const timeStr = document.getElementById('eventTimeInput').value;
       const durationMinutes = Number(document.getElementById('eventDurationSelect').value) || 60;
       const notes = document.getElementById('eventNotesInput').value.trim();
+      const recurrence = buildRecurrenceFromForm(date);
 
       const parsedStart = parseTimeString(timeStr);
       if (!title || !date || parsedStart === null) return;
@@ -3930,24 +4248,103 @@
 
       if (id) {
         const ev = state.events.find((x) => x.id === id);
-        if (ev) {
-          ev.title = title;
-          ev.date = date;
-          ev.startMinutes = startMinutes;
-          ev.durationMinutes = durationMinutes;
-          ev.color = selectedEventColor;
-          ev.notes = notes;
-          if (isGoogleMode()) {
-            const calId = ev.googleCalendarId || getPrimaryWritableCalendarId();
-            window.GoogleSync.updateCalendarEvent(calId, ev.rawEventId || ev.id, {
-              title: ev.title,
-              date: ev.date,
-              startMinutes: ev.startMinutes,
-              durationMinutes: ev.durationMinutes,
-              notes: ev.notes,
-              color: ev.color,
-            }).catch((err) => handleGoogleApiError(err, 'לא הצלחתי לעדכן את הפגישה ב-Google Calendar'));
-          }
+        if (!ev) return;
+
+        // Recurring event edit -> ask 3-option scope modal!
+        if (ev.isRecurring || ev.recurringEventId) {
+          closeModal('eventModal');
+          const nextRRuleStr = recurrence[0] || '';
+          const ruleChanged = nextRRuleStr !== editingEventOriginalRRuleStr;
+          askRecurrenceScope(
+            'עריכת אירוע מחזורי',
+            'אירוע זה הוא חלק מסדרה מחזורית. על אילו אירועים להחיל את השינוי?',
+            async (scope) => {
+              const snapshot = { ...ev };
+              ev.title = title;
+              ev.date = date;
+              ev.startMinutes = startMinutes;
+              ev.durationMinutes = durationMinutes;
+              ev.color = selectedEventColor;
+              ev.notes = notes;
+              renderAll();
+
+              if (isGoogleMode()) {
+                const calId = ev.googleCalendarId || getPrimaryWritableCalendarId();
+                try {
+                  await window.GoogleSync.updateRecurringEvent(calId, snapshot, scope, {
+                    title,
+                    date,
+                    startMinutes,
+                    durationMinutes,
+                    notes,
+                    color: selectedEventColor,
+                    recurrence: ruleChanged ? recurrence : undefined,
+                  });
+                  showToast(
+                    scope === 'this'
+                      ? 'האירוע עודכן'
+                      : scope === 'following'
+                        ? 'הסדרה פוצלה ועודכנה מכאן והלאה'
+                        : 'כל האירועים בסדרה עודכנו'
+                  );
+                  await syncFromGoogle(true);
+                } catch (err) {
+                  handleGoogleApiError(err, 'לא הצלחתי לעדכן את האירוע המחזורי ב-Google Calendar');
+                  await syncFromGoogle(true);
+                }
+              } else {
+                const groupId = snapshot.recurringEventId;
+                if (scope !== 'this' && groupId) {
+                  const dayDelta = Math.round((parseDateKey(date) - parseDateKey(snapshot.date)) / 86400000);
+                  state.events.forEach((item) => {
+                    if (item.recurringEventId !== groupId) return;
+                    if (scope === 'following' && item.date < snapshot.date) return;
+                    item.title = title;
+                    item.startMinutes = startMinutes;
+                    item.durationMinutes = durationMinutes;
+                    item.color = selectedEventColor;
+                    item.notes = notes;
+                    if (item.id !== snapshot.id && dayDelta !== 0) {
+                      item.date = toDateKey(addDays(parseDateKey(item.date), dayDelta));
+                    }
+                  });
+                }
+                saveState();
+                renderAll();
+                showToast('הפגישה המחזורית עודכנה');
+              }
+            },
+            () => renderAll()
+          );
+          return;
+        }
+
+        // Regular (non-recurring) event edit (may also be converted INTO a recurring series!)
+        ev.title = title;
+        ev.date = date;
+        ev.startMinutes = startMinutes;
+        ev.durationMinutes = durationMinutes;
+        ev.color = selectedEventColor;
+        ev.notes = notes;
+        if (recurrence.length > 0) {
+          ev.isRecurring = true;
+          ev.recurrence = recurrence;
+        }
+        if (isGoogleMode()) {
+          const calId = ev.googleCalendarId || getPrimaryWritableCalendarId();
+          window.GoogleSync.updateCalendarEvent(calId, ev.rawEventId || ev.id, {
+            title: ev.title,
+            date: ev.date,
+            startMinutes: ev.startMinutes,
+            durationMinutes: ev.durationMinutes,
+            notes: ev.notes,
+            color: ev.color,
+            recurrence: recurrence.length > 0 ? recurrence : undefined,
+          })
+            .then(() => {
+              if (recurrence.length > 0) syncFromGoogle(true);
+            })
+            .catch((err) => handleGoogleApiError(err, 'לא הצלחתי לעדכן את הפגישה ב-Google Calendar'));
         }
         showToast('הפגישה עודכנה');
       } else {
@@ -3955,12 +4352,15 @@
           ? (document.getElementById('eventCalendarSelect').value || getPrimaryWritableCalendarId())
           : null;
         const chosenCal = googleCalendars.find((c) => c.id === chosenCalId);
+        const isRec = recurrence.length > 0;
         const newEv = {
           id: uid('ev'),
           googleCalendarId: chosenCalId,
           calendarName: chosenCal ? chosenCal.summary : '',
           writable: true,
           allDay: false,
+          isRecurring: isRec,
+          recurrence: isRec ? recurrence : null,
           title,
           date,
           startMinutes,
@@ -3969,7 +4369,7 @@
           notes,
         };
         state.events.push(newEv);
-        showToast('הפגישה נוספה ליומן');
+        showToast(isRec ? 'הפגישה המחזורית נוספה ליומן' : 'הפגישה נוספה ליומן');
 
         if (isGoogleMode()) {
           window.GoogleSync.createCalendarEvent(chosenCalId, {
@@ -3979,14 +4379,34 @@
             durationMinutes,
             notes,
             color: selectedEventColor,
+            recurrence: isRec ? recurrence : undefined,
           })
             .then((created) => {
               if (created && created.id) {
                 newEv.id = created.id;
-                renderAll();
+                if (isRec) {
+                  syncFromGoogle(true);
+                } else {
+                  renderAll();
+                }
               }
             })
             .catch((err) => handleGoogleApiError(err, 'לא הצלחתי לשמור את הפגישה ב-Google Calendar'));
+        } else if (isRec) {
+          // Local demo mode: also populate a few upcoming occurrences so local testing works cleanly
+          const groupId = uid('rec');
+          newEv.recurringEventId = groupId;
+          const preset = document.getElementById('eventRecurrenceSelect').value;
+          const stepDays = preset === 'daily' ? 1 : preset === 'biweekly' ? 14 : preset === 'weekly' ? 7 : 0;
+          if (stepDays > 0) {
+            for (let k = 1; k <= 8; k++) {
+              state.events.push({
+                ...newEv,
+                id: uid('ev'),
+                date: toDateKey(addDays(parseDateKey(date), stepDays * k)),
+              });
+            }
+          }
         }
       }
 
@@ -3999,6 +4419,49 @@
       const id = document.getElementById('eventEditId').value;
       const idx = state.events.findIndex((x) => x.id === id);
       if (idx === -1) return;
+      const ev = state.events[idx];
+
+      // Recurring event delete -> prompt 3-option scope modal!
+      if (ev.isRecurring || ev.recurringEventId) {
+        closeModal('eventModal');
+        askRecurrenceScope(
+          'מחיקת אירוע מחזורי',
+          'אירוע זה הוא חלק מסדרה מחזורית. מה ברצונך למחוק?',
+          async (scope) => {
+            if (isGoogleMode()) {
+              const calId = ev.googleCalendarId || getPrimaryWritableCalendarId();
+              try {
+                await window.GoogleSync.deleteRecurringEvent(calId, ev, scope);
+                showToast(
+                  scope === 'this'
+                    ? 'האירוע נמחק'
+                    : scope === 'following'
+                      ? 'האירוע והבאים אחריו נמחקו'
+                      : 'כל האירועים בסדרה נמחקו'
+                );
+                await syncFromGoogle(true);
+              } catch (err) {
+                handleGoogleApiError(err, 'לא הצלחתי למחוק את האירוע המחזורי ב-Google Calendar');
+                await syncFromGoogle(true);
+              }
+            } else {
+              const groupId = ev.recurringEventId;
+              if (scope === 'this' || !groupId) {
+                state.events = state.events.filter((x) => x.id !== ev.id);
+              } else if (scope === 'all') {
+                state.events = state.events.filter((x) => x.recurringEventId !== groupId);
+              } else {
+                state.events = state.events.filter((x) => x.recurringEventId !== groupId || x.date < ev.date);
+              }
+              saveState();
+              renderAll();
+              showToast('המחיקה הושלמה');
+            }
+          }
+        );
+        return;
+      }
+
       const [removed] = state.events.splice(idx, 1);
       saveState();
       closeModal('eventModal');
@@ -4159,7 +4622,12 @@
         }
         const openModals = Array.from(document.querySelectorAll('.modal-backdrop.open'));
         if (openModals.length > 0) {
-          closeModal(openModals[openModals.length - 1].id);
+          const topId = openModals[openModals.length - 1].id;
+          if (topId === 'recurrenceScopeModal') {
+            cancelRecurrenceScope();
+          } else {
+            closeModal(topId);
+          }
         }
       }
     });

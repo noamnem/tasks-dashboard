@@ -3089,6 +3089,190 @@ button {
 }
 
 /* ==========================================================================
+   Recurring Events: Repeat Icon, Custom Recurrence Picker & Scope Modal
+   ========================================================================== */
+
+.cal-repeat-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  opacity: 0.88;
+  margin-top: 2px;
+}
+
+.month-repeat-icon {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  opacity: 0.88;
+}
+
+.custom-recurrence-box {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 12px 13px;
+  background: var(--bg-page);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+}
+
+.custom-recurrence-box[hidden],
+.rec-weekdays-wrap[hidden] {
+  display: none !important;
+}
+
+.rec-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.rec-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.rec-num-input {
+  width: 62px !important;
+  text-align: center;
+  padding: 5px 8px !important;
+  border: 1px solid var(--border-medium);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  font-size: 13.5px;
+}
+
+.rec-freq-select {
+  padding: 5px 10px !important;
+  border: 1px solid var(--border-medium);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  font-size: 13.5px;
+}
+
+.rec-weekdays-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rec-weekdays-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.rec-day-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1.5px solid var(--border-medium);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: all var(--transition);
+}
+
+.rec-day-btn:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.rec-day-btn.selected {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #ffffff;
+}
+
+.rec-end-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rec-end-options {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.rec-radio-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-primary);
+  cursor: pointer;
+  flex-wrap: wrap;
+}
+
+.rec-radio-row input[type="radio"] {
+  accent-color: var(--primary);
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  cursor: pointer;
+}
+
+.rec-inline-input {
+  padding: 4px 8px !important;
+  font-size: 13px !important;
+  border: 1px solid var(--border-medium);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+}
+
+.rec-inline-input:disabled,
+.rec-num-input:disabled {
+  opacity: 0.45;
+  background: var(--bg-subtle);
+}
+
+/* 3-Option Recurrence Scope Modal */
+.scope-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 4px 0;
+}
+
+.scope-option-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-light);
+  background: var(--bg-page);
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: border-color var(--transition), background var(--transition);
+}
+
+.scope-option-row:hover {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.scope-option-row input[type="radio"] {
+  accent-color: var(--primary);
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  cursor: pointer;
+}
+
+/* ==========================================================================
    Responsive / Mobile Support
    ========================================================================== */
 

@@ -9,14 +9,14 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="היומן שלי" />
-  <link rel="manifest" href="manifest.json?v=3" />
+  <link rel="manifest" href="manifest.json?v=4" />
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
   <link rel="apple-touch-icon" href="icon-192.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Google+Sans:wght@400;500;600;700&family=Heebo:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=3" />
+  <link rel="stylesheet" href="styles.css?v=4" />
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -452,6 +452,66 @@
           </select>
         </div>
 
+        <div class="form-field" id="eventRecurrenceField">
+          <label for="eventRecurrenceSelect">חזרה / מחזוריות</label>
+          <select id="eventRecurrenceSelect">
+            <option value="none">לא חוזר</option>
+            <option value="daily">כל יום</option>
+            <option value="weekly">כל שבוע (ביום הזה)</option>
+            <option value="biweekly">כל שבועיים</option>
+            <option value="monthly">כל חודש</option>
+            <option value="yearly">כל שנה</option>
+            <option value="custom">מותאם אישית...</option>
+          </select>
+        </div>
+
+        <div class="custom-recurrence-box" id="customRecurrenceBox" hidden>
+          <div class="rec-row">
+            <span class="rec-label">חוזר כל</span>
+            <input type="number" id="recIntervalInput" min="1" max="99" value="1" class="rec-num-input" />
+            <select id="recFreqSelect" class="rec-freq-select">
+              <option value="DAILY">ימים</option>
+              <option value="WEEKLY" selected>שבועות</option>
+              <option value="MONTHLY">חודשים</option>
+              <option value="YEARLY">שנים</option>
+            </select>
+          </div>
+
+          <div class="rec-weekdays-wrap" id="recWeekdaysWrap">
+            <span class="rec-label">בימים:</span>
+            <div class="rec-weekdays-group" id="recWeekdaysGroup">
+              <button type="button" class="rec-day-btn" data-rec-day="SU">א׳</button>
+              <button type="button" class="rec-day-btn" data-rec-day="MO">ב׳</button>
+              <button type="button" class="rec-day-btn" data-rec-day="TU">ג׳</button>
+              <button type="button" class="rec-day-btn" data-rec-day="WE">ד׳</button>
+              <button type="button" class="rec-day-btn" data-rec-day="TH">ה׳</button>
+              <button type="button" class="rec-day-btn" data-rec-day="FR">ו׳</button>
+              <button type="button" class="rec-day-btn" data-rec-day="SA">ש׳</button>
+            </div>
+          </div>
+
+          <div class="rec-end-wrap">
+            <span class="rec-label">מסתיים:</span>
+            <div class="rec-end-options">
+              <label class="rec-radio-row">
+                <input type="radio" name="recEndType" value="never" checked />
+                <span>ללא סיום</span>
+              </label>
+              <label class="rec-radio-row">
+                <input type="radio" name="recEndType" value="until" />
+                <span>בתאריך</span>
+                <input type="date" id="recEndDateInput" class="rec-inline-input" disabled />
+              </label>
+              <label class="rec-radio-row">
+                <input type="radio" name="recEndType" value="count" />
+                <span>אחרי</span>
+                <input type="number" id="recEndCountInput" min="1" max="365" value="10" class="rec-num-input" disabled />
+                <span>פעמים</span>
+              </label>
+            </div>
+          </div>
+        </div>
+
         <div class="form-field">
           <label>צבע הפגישה</label>
           <div class="color-picker-wrap" id="eventColorSwatches"></div>
@@ -591,6 +651,40 @@
     </div>
   </div>
 
+  <!-- Recurring Event Scope Modal (3 Google Calendar Options) -->
+  <div class="modal-backdrop" id="recurrenceScopeModal" aria-hidden="true">
+    <div class="modal-card modal-card-sm" role="dialog" aria-modal="true" aria-labelledby="recurrenceScopeTitle">
+      <div class="modal-header">
+        <h3 id="recurrenceScopeTitle">עדכון אירוע מחזורי</h3>
+        <button type="button" class="btn btn-ghost btn-icon-sm modal-close" data-close-modal="recurrenceScopeModal" aria-label="סגירה">×</button>
+      </div>
+      <form id="recurrenceScopeForm" class="modal-body">
+        <p class="confirm-text" id="recurrenceScopeSubtitle">אירוע זה הוא חלק מסדרה מחזורית. על מה להחיל את השינוי?</p>
+        <div class="scope-options">
+          <label class="scope-option-row">
+            <input type="radio" name="recurrenceScope" value="this" checked />
+            <span>רק אירוע זה</span>
+          </label>
+          <label class="scope-option-row">
+            <input type="radio" name="recurrenceScope" value="following" />
+            <span>אירוע זה והבאים אחריו</span>
+          </label>
+          <label class="scope-option-row">
+            <input type="radio" name="recurrenceScope" value="all" />
+            <span>כל האירועים בסדרה</span>
+          </label>
+        </div>
+        <div class="modal-footer">
+          <span></span>
+          <div class="modal-footer-end">
+            <button type="button" class="btn btn-outline btn-sm" id="btnCancelRecurrenceScope">ביטול</button>
+            <button type="submit" class="btn btn-primary btn-sm" id="btnConfirmRecurrenceScope">אישור</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- Confirm Reset Modal -->
   <div class="modal-backdrop" id="confirmModal" aria-hidden="true">
     <div class="modal-card modal-card-sm" role="dialog" aria-modal="true" aria-labelledby="confirmModalTitle">
@@ -614,8 +708,8 @@
   <!-- Toast Container -->
   <div class="toast-container" id="toastContainer" aria-live="polite"></div>
 
-  <script src="config.js?v=3"></script>
-  <script src="google-sync.js?v=3"></script>
-  <script src="app.js?v=3"></script>
+  <script src="config.js?v=4"></script>
+  <script src="google-sync.js?v=4"></script>
+  <script src="app.js?v=4"></script>
 </body>
 </html>
