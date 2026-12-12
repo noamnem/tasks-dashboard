@@ -59,6 +59,11 @@
   });
 
   let colorsLoadedFromApi = false;
+  const CLOUD_SYNC_TAG = 'v1';
+  const CLOUD_SYNC_DATE_START = '2000-01-01';
+  const CLOUD_SYNC_DATE_END = '2000-01-02';
+  const CLOUD_SYNC_MAX_DESC_CHARS = 7800;
+  let cachedCloudSyncEventId = null;
 
   let accessToken = null;
   let tokenExpiresAt = 0;
@@ -382,6 +387,7 @@
     accessToken = null;
     tokenExpiresAt = 0;
     userProfile = null;
+    cachedCloudSyncEventId = null;
     persistSession(false);
     if (tokenToRevoke && window.google && window.google.accounts && window.google.accounts.oauth2) {
       try {
@@ -510,8 +516,13 @@
       items.forEach((ev) => {
         if (ev.status === 'cancelled') return;
 
-        const linkedTaskId = ev.extendedProperties && ev.extendedProperties.private && ev.extendedProperties.private.dashboardTaskId;
-        const evColor = (ev.colorId && getHexForEventColorId(ev.colorId)) || cal.color || '#4986E7';
+        const privProps = (ev.extendedProperties && ev.extendedProperties.private) || {};
+        if (privProps.dashboardSyncStore === CLOUD_SYNC_TAG) return; // Hidden cross-device settings record
+        const linkedTaskId = privProps.dashboardTaskId;
+        const dashboardColor = privProps.dashboardColor && /^#[0-9a-fA-F]{6}$/.test(privProps.dashboardColor)
+          ? privProps.dashboardColor.toUpperCase()
+          : null;
+        const evColor = dashboardColor || (ev.colorId && getHexForEventColorId(ev.colorId)) || cal.color || '#4986E7';
 
         if (ev.start && ev.start.dateTime) {
           const startDt = new Date(ev.start.dateTime);
@@ -548,6 +559,7 @@
             durationMinutes,
             color: evColor,
             googleColorId: ev.colorId || null,
+            dashboardColor,
             notes: [ev.location, ev.description].filter(Boolean).join(' · '),
           });
         } else if (ev.start && ev.start.date) {
@@ -578,6 +590,7 @@
               durationMinutes: 60,
               color: evColor,
               googleColorId: ev.colorId || null,
+              dashboardColor,
               notes: [ev.location, ev.description].filter(Boolean).join(' · '),
             });
             cur.setDate(cur.getDate() + 1);
@@ -688,17 +701,19 @@
     if (Array.isArray(recurrence) && recurrence.length > 0) {
       body.recurrence = recurrence;
     }
+    const privExt = {};
     if (color) {
       const colorId = resolveEventColorIdForSync(color);
       if (colorId) body.colorId = colorId;
+      // Store exact non-native color (13 calendar-only colors or custom spectrum) on the event itself so all devices see it
+      privExt.dashboardColor = findExactEventColorId(color) ? '' : color.trim().toUpperCase();
     }
     if (dashboardTaskId) {
-      body.extendedProperties = {
-        private: {
-          dashboardTaskId: String(dashboardTaskId),
-          dashboardListId: String(dashboardListId || ''),
-        },
-      };
+      privExt.dashboardTaskId = String(dashboardTaskId);
+      privExt.dashboardListId = String(dashboardListId || '');
+    }
+    if (Object.keys(privExt).length > 0) {
+      body.extendedProperties = { private: privExt };
     }
     return sendEventWriteWithColorFallback(
       `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events`,
@@ -723,12 +738,109 @@
     if (color) {
       const colorId = resolveEventColorIdForSync(color);
       if (colorId) body.colorId = colorId;
+      body.extendedProperties = {
+        private: {
+          dashboardColor: findExactEventColorId(color) ? '' : color.trim().toUpperCase(),
+        },
+      };
     }
     return sendEventWriteWithColorFallback(
       `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(eventId)}`,
       'PATCH',
       body
     );
+  }
+
+  // =========================================================================
+  // Cross-Device Cloud Settings Sync (Hidden Private Record in Primary Calendar)
+  // =========================================================================
+
+  async function fetchCloudSettings() {
+    try {
+      const url = `https://www.googleapis.com/calendar/v3/calendars/primary/events?privateExtendedProperty=${encodeURIComponent(`dashboardSyncStore=${CLOUD_SYNC_TAG}`)}&maxResults=5&singleEvents=false`;
+      const data = await apiFetch(url);
+      const items = ((data && data.items) || []).filter((e) => e.status !== 'cancelled');
+      if (items.length === 0) return null;
+      items.sort((a, b) => new Date(b.updated || 0).getTime() - new Date(a.updated || 0).getTime());
+      const latest = items[0];
+      cachedCloudSyncEventId = latest.id;
+      if (!latest.description) return null;
+      const parsed = JSON.parse(latest.description);
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function serializeCloudPayloadSafe(payload) {
+    const copy = JSON.parse(JSON.stringify(payload || {}));
+    let str = JSON.stringify(copy);
+    if (str.length <= CLOUD_SYNC_MAX_DESC_CHARS) return str;
+
+    // Trim eventColors first (events also store dashboardColor directly in extendedProperties)
+    if (copy.eventColors && typeof copy.eventColors === 'object') {
+      const keys = Object.keys(copy.eventColors);
+      while (str.length > CLOUD_SYNC_MAX_DESC_CHARS && keys.length > 0) {
+        delete copy.eventColors[keys.shift()];
+        str = JSON.stringify(copy);
+      }
+    }
+    // If still too large, trim desktop pixel coordinates while preserving list colors & order
+    if (str.length > CLOUD_SYNC_MAX_DESC_CHARS && copy.listMeta) {
+      Object.values(copy.listMeta).forEach((m) => {
+        if (m && typeof m === 'object') {
+          delete m.x;
+          delete m.y;
+          delete m.z;
+          delete m.width;
+          delete m.height;
+        }
+      });
+      str = JSON.stringify(copy);
+    }
+    return str.slice(0, CLOUD_SYNC_MAX_DESC_CHARS);
+  }
+
+  async function saveCloudSettings(payload) {
+    if (!isConnected()) return null;
+    const jsonStr = serializeCloudPayloadSafe(payload);
+    if (!cachedCloudSyncEventId) {
+      await fetchCloudSettings();
+    }
+    if (cachedCloudSyncEventId) {
+      try {
+        return await apiFetch(
+          `https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(cachedCloudSyncEventId)}`,
+          {
+            method: 'PATCH',
+            body: JSON.stringify({ description: jsonStr }),
+          }
+        );
+      } catch (_) {
+        cachedCloudSyncEventId = null;
+      }
+    }
+    const created = await apiFetch('https://www.googleapis.com/calendar/v3/calendars/primary/events', {
+      method: 'POST',
+      body: JSON.stringify({
+        summary: 'הגדרות סנכרון דשבורד (לא למחוק)',
+        description: jsonStr,
+        start: { date: CLOUD_SYNC_DATE_START },
+        end: { date: CLOUD_SYNC_DATE_END },
+        transparency: 'transparent',
+        visibility: 'private',
+        reminders: { useDefault: false, overrides: [] },
+        extendedProperties: {
+          private: {
+            dashboardSyncStore: CLOUD_SYNC_TAG,
+          },
+        },
+      }),
+    });
+    if (created && created.id) {
+      cachedCloudSyncEventId = created.id;
+    }
+    return created;
   }
 
   async function deleteCalendarEvent(calendarId, eventId) {
@@ -965,6 +1077,8 @@
     findExactEventColorId,
     findExactCalendarColorId,
     resolveEventColorIdForSync,
+    fetchCloudSettings,
+    saveCloudSettings,
     fetchCalendars,
     fetchEventsForCalendars,
     fetchCalendarEvent,

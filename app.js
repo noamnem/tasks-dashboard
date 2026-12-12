@@ -5,6 +5,7 @@
 (() => {
   'use strict';
 
+  const APP_VERSION = '8';
   const STORAGE_KEY = 'personal_tasks_dashboard_v1';
   const GOOGLE_META_KEY = 'personal_dashboard_google_meta_v1';
   const RECENT_COLORS_KEY = 'personal_dashboard_recent_colors_v1';
@@ -407,6 +408,7 @@
   let pendingRecurrenceAction = null;
   let editingEventOriginalRRuleStr = '';
   let recentColors = loadRecentColors();
+  let cloudPushTimer = null;
 
   function loadRecentColors() {
     try {
@@ -442,6 +444,13 @@
     return Boolean(match && match.eventColorId);
   }
 
+  function getColorDisplayName(hex) {
+    if (!hex) return '';
+    const norm = hex.trim().toLowerCase();
+    const match = COLOR_PALETTE.find((c) => c.hex.toLowerCase() === norm);
+    return match ? match.name : 'צבע מותאם אישית';
+  }
+
   function recordRecentColor(hex) {
     if (!hex || !/^#[0-9a-fA-F]{6}$/.test(hex.trim())) return;
     const norm = hex.trim().toLowerCase();
@@ -450,6 +459,9 @@
     try {
       localStorage.setItem(RECENT_COLORS_KEY, JSON.stringify(recentColors));
     } catch (_) {}
+    if (isGoogleMode()) {
+      saveGoogleMeta(true);
+    }
   }
 
   function saveCustomEventColor(eventKey, hex) {
@@ -499,6 +511,7 @@
           }
           return {
             metaVersion: 2,
+            updatedAt: Number(parsed.updatedAt) || 0,
             tags: Array.isArray(parsed.tags) ? parsed.tags : null,
             taskMeta,
             listMeta: parsed.listMeta && typeof parsed.listMeta === 'object' ? parsed.listMeta : {},
@@ -509,10 +522,114 @@
         }
       }
     } catch (_) {}
-    return { metaVersion: 2, tags: null, taskMeta: {}, listMeta: {}, calendarVisibility: {}, calendarColors: {}, eventColors: {} };
+    return { metaVersion: 2, updatedAt: 0, tags: null, taskMeta: {}, listMeta: {}, calendarVisibility: {}, calendarColors: {}, eventColors: {} };
   }
 
-  function saveGoogleMeta() {
+  function hasLocalCustomizations() {
+    if (Object.keys(googleMeta.calendarColors || {}).length > 0) return true;
+    if (Object.keys(googleMeta.eventColors || {}).length > 0) return true;
+    if (Object.keys(googleMeta.listMeta || {}).length > 0) return true;
+    if (recentColors.length > 0) return true;
+    if (Array.isArray(googleMeta.tags) && googleMeta.tags.length > 0) {
+      const defSig = JSON.stringify(DEFAULT_SAMPLE_TAGS);
+      if (JSON.stringify(googleMeta.tags) !== defSig) return true;
+    }
+    if (Object.values(googleMeta.taskMeta || {}).some((m) => m && Array.isArray(m.tagIds) && m.tagIds.length > 0)) {
+      return true;
+    }
+    return false;
+  }
+
+  function buildCloudSettingsPayload() {
+    const compactTaskMeta = {};
+    Object.entries(googleMeta.taskMeta || {}).forEach(([tid, m]) => {
+      if (!m || typeof m !== 'object') return;
+      const tagIds = Array.isArray(m.tagIds) && m.tagIds.length > 0 ? m.tagIds : undefined;
+      const dur = typeof m.durationMinutes === 'number' ? m.durationMinutes : undefined;
+      if (tagIds || dur !== undefined) {
+        compactTaskMeta[tid] = {};
+        if (tagIds) compactTaskMeta[tid].tagIds = tagIds;
+        if (dur !== undefined) compactTaskMeta[tid].durationMinutes = dur;
+      }
+    });
+    return {
+      v: 1,
+      updatedAt: googleMeta.updatedAt || Date.now(),
+      tags: Array.isArray(googleMeta.tags) ? googleMeta.tags : null,
+      listMeta: googleMeta.listMeta || {},
+      taskMeta: compactTaskMeta,
+      calendarColors: googleMeta.calendarColors || {},
+      calendarVisibility: googleMeta.calendarVisibility || {},
+      eventColors: googleMeta.eventColors || {},
+      recentColors: recentColors || [],
+    };
+  }
+
+  function applyCloudSettingsPayload(cloud) {
+    if (!cloud || typeof cloud !== 'object') return;
+    googleMeta.updatedAt = Number(cloud.updatedAt) || Date.now();
+    if (Array.isArray(cloud.tags)) {
+      googleMeta.tags = cloud.tags.map((t) => ({ ...t }));
+    }
+    if (cloud.listMeta && typeof cloud.listMeta === 'object') {
+      googleMeta.listMeta = Object.assign({}, cloud.listMeta);
+    }
+    if (cloud.calendarColors && typeof cloud.calendarColors === 'object') {
+      googleMeta.calendarColors = Object.assign({}, cloud.calendarColors);
+    }
+    if (cloud.calendarVisibility && typeof cloud.calendarVisibility === 'object') {
+      googleMeta.calendarVisibility = Object.assign({}, cloud.calendarVisibility);
+    }
+    if (cloud.eventColors && typeof cloud.eventColors === 'object') {
+      googleMeta.eventColors = Object.assign({}, cloud.eventColors);
+    }
+    if (cloud.taskMeta && typeof cloud.taskMeta === 'object') {
+      const mergedTaskMeta = {};
+      Object.entries(googleMeta.taskMeta || {}).forEach(([tid, localM]) => {
+        if (localM && typeof localM === 'object') {
+          mergedTaskMeta[tid] = Object.assign({}, localM, { tagIds: [], durationMinutes: null });
+        }
+      });
+      Object.entries(cloud.taskMeta).forEach(([tid, cloudM]) => {
+        if (!cloudM || typeof cloudM !== 'object') return;
+        const base = mergedTaskMeta[tid] || {};
+        mergedTaskMeta[tid] = Object.assign({}, base, {
+          tagIds: Array.isArray(cloudM.tagIds) ? [...cloudM.tagIds] : [],
+          durationMinutes: typeof cloudM.durationMinutes === 'number' ? cloudM.durationMinutes : null,
+        });
+      });
+      googleMeta.taskMeta = mergedTaskMeta;
+    }
+    if (Array.isArray(cloud.recentColors)) {
+      recentColors = cloud.recentColors
+        .filter((c) => typeof c === 'string' && /^#[0-9a-fA-F]{6}$/.test(c))
+        .slice(0, MAX_RECENT_COLORS);
+      try {
+        localStorage.setItem(RECENT_COLORS_KEY, JSON.stringify(recentColors));
+      } catch (_) {}
+    }
+  }
+
+  function scheduleCloudSettingsPush(immediate = false) {
+    if (!isGoogleMode() || !window.GoogleSync || typeof window.GoogleSync.saveCloudSettings !== 'function') {
+      return;
+    }
+    clearTimeout(cloudPushTimer);
+    const runPush = () => {
+      cloudPushTimer = null;
+      if (!isGoogleMode()) return;
+      window.GoogleSync.saveCloudSettings(buildCloudSettingsPayload()).catch((err) => {
+        console.warn('Cloud settings sync failed:', err);
+      });
+    };
+    if (immediate) {
+      runPush();
+    } else {
+      cloudPushTimer = setTimeout(runPush, 1200);
+    }
+  }
+
+  function saveGoogleMeta(pushToCloud = true) {
     if (googleMode) {
       // Snapshot current custom tags, list styles/positions/sizes, and task metadata keyed by Google IDs
       googleMeta.tags = (state.tags || []).map((t) => ({ ...t }));
@@ -539,11 +656,17 @@
           googleCalendarId: t.googleCalendarId || null,
         };
       });
+      if (pushToCloud) {
+        googleMeta.updatedAt = Date.now();
+      }
     }
     try {
       localStorage.setItem(GOOGLE_META_KEY, JSON.stringify(googleMeta));
     } catch (err) {
       console.warn('Could not persist Google local metadata.', err);
+    }
+    if (googleMode && pushToCloud) {
+      scheduleCloudSettingsPush(false);
     }
   }
 
@@ -621,7 +744,7 @@
 
   function saveState(targetState = state, silent = false) {
     if (googleMode && state && targetState === state) {
-      saveGoogleMeta();
+      saveGoogleMeta(!silent);
       // Also persist general UI preferences (view, panel width, mode) to local storage
       try {
         const localRaw = localStorage.getItem(STORAGE_KEY);
@@ -764,9 +887,14 @@
           `
           : '';
 
+        const effColorName = getColorDisplayName(effColor);
         const pickerHtml = isEditingColor
           ? `
             <div class="calendar-color-picker-panel" data-cal-color-panel="${escapeHtml(cal.id)}">
+              <div class="cal-picker-color-name">
+                <span class="selected-color-dot" style="background:${effColor}"></span>
+                <span>צבע נבחר: <strong>${escapeHtml(effColorName)}</strong></span>
+              </div>
               <div class="color-swatches">
                 ${COLOR_PALETTE.map(
                   (c) => `
@@ -836,6 +964,7 @@
     state.events.forEach((ev) => {
       if (ev.googleCalendarId === calId) {
         const hasExplicitEventColor = Boolean(
+          ev.dashboardColor ||
           ev.googleColorId ||
           evColors[ev.rawEventId || ev.id] ||
           (ev.recurringEventId && evColors[ev.recurringEventId])
@@ -845,12 +974,19 @@
         }
       }
     });
-    saveGoogleMeta();
+    saveGoogleMeta(!skipDropdownRender);
     if (!skipDropdownRender) {
       renderCalendarsDropdown();
     } else {
       const btn = document.querySelector(`[data-cal-color-toggle="${CSS.escape(calId)}"]`);
       if (btn) btn.style.background = effective;
+      const panel = document.querySelector(`[data-cal-color-panel="${CSS.escape(calId)}"]`);
+      if (panel) {
+        const dot = panel.querySelector('.cal-picker-color-name .selected-color-dot');
+        const strong = panel.querySelector('.cal-picker-color-name strong');
+        if (dot) dot.style.background = effective;
+        if (strong) strong.textContent = getColorDisplayName(effective);
+      }
     }
     renderCalendar();
   }
@@ -895,11 +1031,14 @@
       const rangeStart = addDays(currentDate, -45);
       const rangeEnd = addDays(currentDate, 90);
 
-      const [cals, rawLists, apiColors] = await Promise.all([
+      const [cals, rawLists, apiColors, cloudSettings] = await Promise.all([
         window.GoogleSync.fetchCalendars(),
         window.GoogleSync.fetchTaskLists(),
         typeof window.GoogleSync.fetchColors === 'function'
           ? window.GoogleSync.fetchColors().catch(() => null)
+          : Promise.resolve(null),
+        typeof window.GoogleSync.fetchCloudSettings === 'function'
+          ? window.GoogleSync.fetchCloudSettings().catch(() => null)
           : Promise.resolve(null),
       ]);
 
@@ -909,6 +1048,19 @@
             entry.hex = apiColors.calendar[entry.calColorId];
           }
         });
+      }
+
+      // Cross-device settings sync (tags, list colors, calendar colors, recent colors, custom event colors)
+      const cloudTs = (cloudSettings && Number(cloudSettings.updatedAt)) || 0;
+      const localTs = Number(googleMeta.updatedAt) || 0;
+      let shouldPushLocalToCloud = false;
+      if (cloudSettings && cloudTs > localTs) {
+        applyCloudSettingsPayload(cloudSettings);
+      } else if (localTs > cloudTs) {
+        shouldPushLocalToCloud = true;
+      } else if (!cloudSettings && hasLocalCustomizations()) {
+        googleMeta.updatedAt = Date.now();
+        shouldPushLocalToCloud = true;
       }
 
       googleCalendars = cals;
@@ -958,11 +1110,14 @@
         };
       });
 
-      // Apply saved custom spectrum colors:
-      // Priority: 1) custom per-event spectrum color -> 2) explicit Google colorId -> 3) custom calendar color -> 4) Google calendar color
+      // Apply event & calendar colors with cross-device priority:
+      // 1) event's own cloud-synced `dashboardColor` -> 2) synced `eventColors` map -> 3) explicit Google event colorId (1..11) -> 4) custom calendar color -> 5) Google calendar color
       const evColorsMap = googleMeta.eventColors || {};
       const calColorsMap = googleMeta.calendarColors || {};
       const syncedEvents = (evResult.events || []).map((ev) => {
+        if (ev.dashboardColor) {
+          return Object.assign({}, ev, { color: ev.dashboardColor });
+        }
         const customEvCol =
           evColorsMap[ev.rawEventId || ev.id] ||
           (ev.recurringEventId && evColorsMap[ev.recurringEventId]);
@@ -1029,7 +1184,10 @@
       state.tags = googleMeta.tags.map((t) => ({ ...t }));
       lastSyncAt = Date.now();
 
-      saveGoogleMeta();
+      saveGoogleMeta(false);
+      if (shouldPushLocalToCloud) {
+        scheduleCloudSettingsPush(true);
+      }
       updateGoogleHeaderUI();
       renderAll();
 
@@ -1120,6 +1278,9 @@
         ? `סנכרון אחרון: ${formatSyncClock(lastSyncAt)} (רענון אוטומטי כל 3 דקות)`
         : 'רענון אוטומטי פעיל כל 3 דקות';
     }
+
+    const verBadge = document.getElementById('appVersionBadge');
+    if (verBadge) verBadge.textContent = `גרסה ${APP_VERSION}`;
 
     openModal('googleModal');
   }
@@ -2578,6 +2739,7 @@
     const isPreset = COLOR_PALETTE.some((c) => c.hex.toLowerCase() === normSelected);
     const isRecent = recentColors.some((rc) => rc.toLowerCase() === normSelected);
     const inputId = `${containerId}_spectrum`;
+    const selectedName = getColorDisplayName(normSelected);
 
     const recentHtml = recentColors.length > 0
       ? `
@@ -2604,6 +2766,10 @@
       : '';
 
     el.innerHTML = `
+      <div class="selected-color-bar">
+        <span class="selected-color-dot" style="background:${normSelected}"></span>
+        <span class="selected-color-name">${escapeHtml(selectedName)}</span>
+      </div>
       <div class="color-swatches">
         ${COLOR_PALETTE.map(
           (c) => `
@@ -2631,6 +2797,8 @@
     const colorInput = el.querySelector(`#${inputId}`);
     const spectrumWrap = el.querySelector('.spectrum-btn');
     const previewDot = el.querySelector('.custom-color-preview');
+    const barDot = el.querySelector('.selected-color-dot');
+    const barName = el.querySelector('.selected-color-name');
 
     el.querySelectorAll('.color-swatch').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -2641,6 +2809,8 @@
         if (spectrumWrap) spectrumWrap.classList.remove('selected');
         if (colorInput) colorInput.value = hex;
         if (previewDot) previewDot.style.background = hex;
+        if (barDot) barDot.style.background = hex;
+        if (barName) barName.textContent = getColorDisplayName(hex);
       });
     });
 
@@ -2651,6 +2821,8 @@
         el.querySelectorAll('.color-swatch').forEach((b) => b.classList.remove('selected'));
         if (spectrumWrap) spectrumWrap.classList.add('selected');
         if (previewDot) previewDot.style.background = hex;
+        if (barDot) barDot.style.background = hex;
+        if (barName) barName.textContent = getColorDisplayName(hex);
       });
       colorInput.addEventListener('change', (ev) => {
         const hex = ev.target.value;
@@ -3560,6 +3732,16 @@
     document.getElementById('btnSyncNowModal').addEventListener('click', () => {
       closeModal('googleModal');
       syncFromGoogle(false);
+    });
+
+    document.getElementById('btnForceRefreshApp').addEventListener('click', async () => {
+      if (cloudPushTimer && isGoogleMode() && window.GoogleSync && typeof window.GoogleSync.saveCloudSettings === 'function') {
+        clearTimeout(cloudPushTimer);
+        cloudPushTimer = null;
+        await window.GoogleSync.saveCloudSettings(buildCloudSettingsPayload()).catch(() => {});
+      }
+      const cleanUrl = `${window.location.origin}${window.location.pathname}?r=${Date.now()}`;
+      window.location.replace(cleanUrl);
     });
 
     document.getElementById('googleConfigForm').addEventListener('submit', (e) => {
