@@ -29,6 +29,36 @@
     '11': '#D50000',
   };
 
+  // Official 24 Google Calendar Palette Colors (colors.get -> calendar 1..24)
+  const GOOGLE_CALENDAR_COLORS = {
+    '1': '#AC725E',
+    '2': '#D06B64',
+    '3': '#F83A22',
+    '4': '#FA573C',
+    '5': '#FF7537',
+    '6': '#FFAD46',
+    '7': '#42D692',
+    '8': '#16A765',
+    '9': '#7BD148',
+    '10': '#B3DC6C',
+    '11': '#FBE983',
+    '12': '#FAD165',
+    '13': '#92E1C0',
+    '14': '#9FE1E7',
+    '15': '#9FC6E7',
+    '16': '#4986E7',
+    '17': '#9A9CFF',
+    '18': '#B99AFF',
+    '19': '#C2C2C2',
+    '20': '#CABDBF',
+    '21': '#CCA6AC',
+    '22': '#F691B2',
+    '23': '#CD74E6',
+    '24': '#A47AE2',
+  };
+
+  let colorsLoadedFromApi = false;
+
   let accessToken = null;
   let tokenExpiresAt = 0;
   let userProfile = null;
@@ -357,6 +387,46 @@
   // Google Calendar API v3
   // =========================================================================
 
+  async function fetchColors(force = false) {
+    if (colorsLoadedFromApi && !force) {
+      return {
+        calendar: Object.assign({}, GOOGLE_CALENDAR_COLORS),
+        event: Object.assign({}, GOOGLE_EVENT_COLORS),
+      };
+    }
+    try {
+      const data = await apiFetch('https://www.googleapis.com/calendar/v3/colors');
+      if (data && data.calendar && typeof data.calendar === 'object') {
+        Object.entries(data.calendar).forEach(([id, entry]) => {
+          if (entry && entry.background) {
+            GOOGLE_CALENDAR_COLORS[id] = entry.background.toUpperCase();
+          }
+        });
+      }
+      if (data && data.event && typeof data.event === 'object') {
+        Object.entries(data.event).forEach(([id, entry]) => {
+          if (entry && entry.background) {
+            GOOGLE_EVENT_COLORS[id] = entry.background.toUpperCase();
+          }
+        });
+      }
+      colorsLoadedFromApi = true;
+    } catch (_) {
+      // Fallback gracefully to built-in official 24-color palette
+    }
+    return {
+      calendar: Object.assign({}, GOOGLE_CALENDAR_COLORS),
+      event: Object.assign({}, GOOGLE_EVENT_COLORS),
+    };
+  }
+
+  function getGoogleColors() {
+    return {
+      calendar: Object.assign({}, GOOGLE_CALENDAR_COLORS),
+      event: Object.assign({}, GOOGLE_EVENT_COLORS),
+    };
+  }
+
   async function fetchCalendars() {
     const data = await apiFetch('https://www.googleapis.com/calendar/v3/users/me/calendarList?maxResults=250');
     const items = (data && data.items) || [];
@@ -545,13 +615,42 @@
     );
   }
 
-  function findExactGoogleColorId(hex) {
+  function findExactEventColorId(hex) {
     if (!hex) return null;
     const norm = hex.trim().toLowerCase();
     for (const [id, cHex] of Object.entries(GOOGLE_EVENT_COLORS)) {
       if (cHex.toLowerCase() === norm) return id;
     }
     return null;
+  }
+
+  function findExactCalendarColorId(hex) {
+    if (!hex) return null;
+    const norm = hex.trim().toLowerCase();
+    for (const [id, cHex] of Object.entries(GOOGLE_CALENDAR_COLORS)) {
+      if (cHex.toLowerCase() === norm) return id;
+    }
+    return null;
+  }
+
+  async function sendEventWriteWithColorFallback(url, method, body) {
+    try {
+      return await apiFetch(url, {
+        method,
+        body: JSON.stringify(body),
+      });
+    } catch (err) {
+      const msg = (err && err.message) || '';
+      if (body.colorId && /color/i.test(msg)) {
+        const retryBody = Object.assign({}, body);
+        delete retryBody.colorId;
+        return apiFetch(url, {
+          method,
+          body: JSON.stringify(retryBody),
+        });
+      }
+      throw err;
+    }
   }
 
   async function createCalendarEvent(calendarId, { title, date, startMinutes, durationMinutes, notes, color, recurrence, dashboardTaskId, dashboardListId }) {
@@ -566,8 +665,8 @@
       body.recurrence = recurrence;
     }
     if (color) {
-      const exactId = findExactGoogleColorId(color);
-      const colorId = exactId || findClosestGoogleColorId(color);
+      const exactEventId = findExactEventColorId(color);
+      const colorId = exactEventId || findClosestGoogleColorId(color);
       if (colorId) body.colorId = colorId;
     }
     if (dashboardTaskId) {
@@ -578,10 +677,11 @@
         },
       };
     }
-    return apiFetch(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events`, {
-      method: 'POST',
-      body: JSON.stringify(body),
-    });
+    return sendEventWriteWithColorFallback(
+      `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events`,
+      'POST',
+      body
+    );
   }
 
   async function updateCalendarEvent(calendarId, eventId, { title, date, startMinutes, durationMinutes, notes, color, recurrence }) {
@@ -598,16 +698,14 @@
       body.recurrence = Array.isArray(recurrence) ? recurrence : [];
     }
     if (color) {
-      const exactId = findExactGoogleColorId(color);
-      const colorId = exactId || findClosestGoogleColorId(color);
+      const exactEventId = findExactEventColorId(color);
+      const colorId = exactEventId || findClosestGoogleColorId(color);
       if (colorId) body.colorId = colorId;
     }
-    return apiFetch(
+    return sendEventWriteWithColorFallback(
       `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(eventId)}`,
-      {
-        method: 'PATCH',
-        body: JSON.stringify(body),
-      }
+      'PATCH',
+      body
     );
   }
 
@@ -837,6 +935,10 @@
     requestSignIn,
     trySilentRefresh,
     signOut,
+    fetchColors,
+    getGoogleColors,
+    findExactEventColorId,
+    findExactCalendarColorId,
     fetchCalendars,
     fetchEventsForCalendars,
     fetchCalendarEvent,

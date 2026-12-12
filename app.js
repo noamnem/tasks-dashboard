@@ -16,19 +16,32 @@
   const SNAP_MINUTES = 15;
   const MIN_DURATION = 30;
 
-  // Exact 11 Official Google Calendar Event Colors (colorId 1..11)
+  // Official 24 Google Calendar Palette Colors (colors.get -> calendar 1..24, warm-to-cool order)
   const COLOR_PALETTE = [
-    { colorId: '1', hex: '#7986CB', name: 'לבנדר' },
-    { colorId: '2', hex: '#33B679', name: 'מרווה' },
-    { colorId: '3', hex: '#8E24AA', name: 'ענבים' },
-    { colorId: '4', hex: '#E67C73', name: 'פלמינגו' },
-    { colorId: '5', hex: '#F6BF26', name: 'בננה' },
-    { colorId: '6', hex: '#F4511E', name: 'מנדרינה' },
-    { colorId: '7', hex: '#039BE5', name: 'טווס' },
-    { colorId: '8', hex: '#616161', name: 'גרפיט' },
-    { colorId: '9', hex: '#3F51B5', name: 'אוכמניות' },
-    { colorId: '10', hex: '#0B8043', name: 'בזיליקום' },
-    { colorId: '11', hex: '#D50000', name: 'עגבנייה' },
+    { calColorId: '21', hex: '#CCA6AC', name: 'ורוד עתיק' },
+    { calColorId: '22', hex: '#F691B2', name: 'ורוד' },
+    { calColorId: '2',  hex: '#D06B64', name: 'טרקוטה' },
+    { calColorId: '3',  hex: '#F83A22', name: 'אדום' },
+    { calColorId: '4',  hex: '#FA573C', name: 'כתום-אדום' },
+    { calColorId: '5',  hex: '#FF7537', name: 'כתום' },
+    { calColorId: '6',  hex: '#FFAD46', name: 'כתום בהיר' },
+    { calColorId: '12', hex: '#FAD165', name: 'צהוב חם' },
+    { calColorId: '11', hex: '#FBE983', name: 'צהוב בהיר' },
+    { calColorId: '10', hex: '#B3DC6C', name: 'ירוק ליים' },
+    { calColorId: '9',  hex: '#7BD148', name: 'ירוק תפוח' },
+    { calColorId: '8',  hex: '#16A765', name: 'ירוק אמרלד' },
+    { calColorId: '13', hex: '#92E1C0', name: 'מנטה בהיר' },
+    { calColorId: '7',  hex: '#42D692', name: 'ירוק מנטה' },
+    { calColorId: '14', hex: '#9FE1E7', name: 'תכלת בהיר' },
+    { calColorId: '15', hex: '#9FC6E7', name: 'כחול שמיים' },
+    { calColorId: '17', hex: '#9A9CFF', name: 'כחול לבנדר' },
+    { calColorId: '16', hex: '#4986E7', name: 'כחול קובלט' },
+    { calColorId: '18', hex: '#B99AFF', name: 'סגול בהיר' },
+    { calColorId: '24', hex: '#A47AE2', name: 'סגול אמטיסט' },
+    { calColorId: '23', hex: '#CD74E6', name: 'סגול סחלב' },
+    { calColorId: '1',  hex: '#AC725E', name: 'חום קקאו' },
+    { calColorId: '19', hex: '#C2C2C2', name: 'אפור' },
+    { calColorId: '20', hex: '#CABDBF', name: 'אפור ורדרד' },
   ];
 
   const DEFAULT_SAMPLE_TAGS = [
@@ -156,7 +169,7 @@
     const g = (num >> 8) & 255;
     const b = num & 255;
     const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-    return luminance > 0.68 ? '#1e293b' : '#ffffff';
+    return luminance > 0.62 ? '#1e293b' : '#ffffff';
   }
 
   function escapeHtml(str) {
@@ -407,17 +420,24 @@
     if (!hex) return null;
     const norm = hex.trim().toLowerCase();
     const match = COLOR_PALETTE.find((c) => c.hex.toLowerCase() === norm);
-    return match ? match.colorId : null;
+    return match ? match.calColorId : null;
   }
 
   function isOfficialPaletteColor(hex) {
     return Boolean(getOfficialColorId(hex));
   }
 
+  function isNativeGoogleEventColor(hex) {
+    if (!hex || !window.GoogleSync || typeof window.GoogleSync.findExactEventColorId !== 'function') {
+      return false;
+    }
+    return Boolean(window.GoogleSync.findExactEventColorId(hex));
+  }
+
   function recordRecentColor(hex) {
     if (!hex || !/^#[0-9a-fA-F]{6}$/.test(hex.trim())) return;
     const norm = hex.trim().toLowerCase();
-    if (isOfficialPaletteColor(norm)) return; // Official 11 colors are always in the main palette
+    if (isOfficialPaletteColor(norm)) return; // Official 24 colors are always in the main palette
     recentColors = [norm, ...recentColors.filter((c) => c.toLowerCase() !== norm)].slice(0, MAX_RECENT_COLORS);
     try {
       localStorage.setItem(RECENT_COLORS_KEY, JSON.stringify(recentColors));
@@ -427,9 +447,11 @@
   function saveCustomEventColor(eventKey, hex) {
     if (!eventKey) return;
     if (!googleMeta.eventColors) googleMeta.eventColors = {};
-    if (hex && !isOfficialPaletteColor(hex)) {
+    if (hex && !isNativeGoogleEventColor(hex)) {
       googleMeta.eventColors[eventKey] = hex;
-      recordRecentColor(hex);
+      if (!isOfficialPaletteColor(hex)) {
+        recordRecentColor(hex);
+      }
     } else {
       delete googleMeta.eventColors[eventKey];
     }
@@ -865,10 +887,21 @@
       const rangeStart = addDays(currentDate, -45);
       const rangeEnd = addDays(currentDate, 90);
 
-      const [cals, rawLists] = await Promise.all([
+      const [cals, rawLists, apiColors] = await Promise.all([
         window.GoogleSync.fetchCalendars(),
         window.GoogleSync.fetchTaskLists(),
+        typeof window.GoogleSync.fetchColors === 'function'
+          ? window.GoogleSync.fetchColors().catch(() => null)
+          : Promise.resolve(null),
       ]);
+
+      if (apiColors && apiColors.calendar) {
+        COLOR_PALETTE.forEach((entry) => {
+          if (entry.calColorId && apiColors.calendar[entry.calColorId]) {
+            entry.hex = apiColors.calendar[entry.calColorId];
+          }
+        });
+      }
 
       googleCalendars = cals;
       cals.forEach((c) => {
@@ -1624,7 +1657,7 @@
 
       const pillsHtml = visibleItems
         .map((item) => {
-          const bg = hexToRgba(item.color, 0.92);
+          const bg = item.color;
           const textColor = getContrastTextColor(item.color);
           const monthTagsHtml = item.tags && item.tags.length > 0
             ? `<div class="month-pill-tags">${item.tags
@@ -1750,8 +1783,8 @@
         );
         stripHtml += `<div class="cal-allday-cell">${adEvents
           .map((ev) => {
-            const bg = hexToRgba(ev.color || '#5C728A', 0.92);
-            const tc = getContrastTextColor(ev.color || '#5C728A');
+            const bg = ev.color || '#4986E7';
+            const tc = getContrastTextColor(bg);
             return `<div class="cal-allday-pill" data-allday-event-id="${ev.id}" style="background:${bg};color:${tc}" title="${escapeHtml(ev.title)}">${escapeHtml(ev.title)}</div>`;
           })
           .join('')}</div>`;
@@ -1840,7 +1873,7 @@
         const widthPct = pos.widthPct;
         const rightPct = pos.rightPct;
 
-        const bg = hexToRgba(item.color, item.itemType === 'task' ? 0.9 : 0.94);
+        const bg = item.itemType === 'task' ? hexToRgba(item.color, 0.94) : item.color;
         const textColor = getContrastTextColor(item.color);
         const timeRange = `${formatMinutes(clampedStart)}–${formatMinutes(clampedStart + clampedDuration)}`;
         const isShort = clampedDuration <= 35;
@@ -2992,7 +3025,7 @@
 
     const defaultNewEventColor = isGoogleMode() && !isEdit && writableCals.length > 0
       ? getEffectiveCalendarColor(writableCals.find((c) => c.id === calSelect.value) || writableCals[0])
-      : '#039BE5';
+      : '#4986E7';
     selectedEventColor = ev ? ev.color : defaultNewEventColor;
     renderColorSwatches('eventColorSwatches', selectedEventColor, (hex) => {
       selectedEventColor = hex;
@@ -4382,7 +4415,10 @@
       if (!title || !date || parsedStart === null) return;
       const startMinutes = clamp(parsedStart, START_HOUR * 60, END_HOUR * 60 - durationMinutes);
       recordRecentColor(selectedEventColor);
-      const chosenOfficialColorId = getOfficialColorId(selectedEventColor);
+      const chosenOfficialColorId =
+        window.GoogleSync && typeof window.GoogleSync.findExactEventColorId === 'function'
+          ? window.GoogleSync.findExactEventColorId(selectedEventColor)
+          : null;
 
       if (id) {
         const ev = state.events.find((x) => x.id === id);
