@@ -2991,60 +2991,8 @@
   // =========================================================================
 
   // =========================================================================
-  // Mobile UX Helpers: Auto-Hiding Chrome on Scroll & Calendar Swipe
+  // Mobile UX Helpers: Calendar Swipe & Calendars Bottom Sheet
   // =========================================================================
-
-  let mobileChromeLockUntil = 0;
-
-  function setMobileChromeHidden(hidden) {
-    const shell = document.querySelector('.app-shell');
-    if (!shell) return;
-    if (window.innerWidth > 960) {
-      shell.classList.remove('mobile-chrome-hidden');
-      return;
-    }
-    const currentlyHidden = shell.classList.contains('mobile-chrome-hidden');
-    if (currentlyHidden === hidden) return;
-    mobileChromeLockUntil = Date.now() + 260;
-    shell.classList.toggle('mobile-chrome-hidden', hidden);
-  }
-
-  function setupMobileAutoHideChrome() {
-    const scrollers = [
-      document.getElementById('calendarBodyScroll'),
-      document.getElementById('panelTasksContainer'),
-      document.getElementById('viewOverview'),
-    ].filter(Boolean);
-
-    scrollers.forEach((el) => {
-      let lastTop = el.scrollTop;
-      el.addEventListener(
-        'scroll',
-        () => {
-          if (window.innerWidth > 960) {
-            setMobileChromeHidden(false);
-            lastTop = el.scrollTop;
-            return;
-          }
-          const curTop = el.scrollTop;
-          if (Date.now() < mobileChromeLockUntil) {
-            lastTop = curTop;
-            return;
-          }
-          const delta = curTop - lastTop;
-          if (curTop <= 16) {
-            setMobileChromeHidden(false);
-          } else if (delta > 8 && curTop > 36) {
-            setMobileChromeHidden(true);
-          } else if (delta < -8) {
-            setMobileChromeHidden(false);
-          }
-          lastTop = curTop;
-        },
-        { passive: true }
-      );
-    });
-  }
 
   function navigateCalendarPeriod(direction, animate = false) {
     // direction: +1 = next day/week/month, -1 = previous day/week/month
@@ -3124,14 +3072,12 @@
     if (calDropdown) calDropdown.hidden = !open;
     if (calBackdrop) calBackdrop.hidden = !open;
     if (calFilterBtn) calFilterBtn.setAttribute('aria-expanded', String(open));
-    if (open) setMobileChromeHidden(false);
   }
 
   function bindEvents() {
     // 1. Top View Switcher
     document.querySelectorAll('.view-tab').forEach((tab) => {
       tab.addEventListener('click', () => {
-        setMobileChromeHidden(false);
         state.ui.activeView = tab.dataset.view;
         saveState(state, true);
         applyActiveView();
@@ -3279,7 +3225,6 @@
     // 3. Mobile Pane Switcher (Schedule View)
     document.querySelectorAll('.mobile-pane-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
-        setMobileChromeHidden(false);
         const pane = btn.dataset.pane;
         document.querySelectorAll('.mobile-pane-btn').forEach((b) => b.classList.toggle('active', b === btn));
         document.getElementById('scheduleLayout').dataset.mobilePane = pane;
@@ -4229,7 +4174,6 @@
     state.ui.activeView = 'overview';
 
     bindEvents();
-    setupMobileAutoHideChrome();
     setupMobileCalendarSwipe();
     updateGoogleHeaderUI();
     applyActiveView();
@@ -4300,11 +4244,8 @@
       }
     });
 
-    // Keep Free Canvas & mobile chrome consistent on window resize
+    // Keep Free Canvas accurate on window resize
     window.addEventListener('resize', () => {
-      if (window.innerWidth > 960) {
-        setMobileChromeHidden(false);
-      }
       if (state.ui.activeView === 'overview') {
         ensureFreeCanvasPositions();
       }
