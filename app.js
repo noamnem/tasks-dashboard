@@ -355,7 +355,7 @@
         },
       ],
       ui: {
-        activeView: 'schedule',
+        activeView: 'overview',
         calendarMode: window.innerWidth <= 600 ? 'day' : 'week',
         activeListId: 'all',
         tipDismissed: false,
@@ -503,7 +503,7 @@
           });
           parsed.ui = Object.assign(
             {
-              activeView: 'schedule',
+              activeView: 'overview',
               calendarMode: window.innerWidth <= 600 ? 'day' : 'week',
               activeListId: 'all',
               activeTagId: null,
@@ -738,6 +738,21 @@
   function handleGoogleApiError(err, fallbackMsg = 'אירעה שגיאה בסנכרון עם Google') {
     console.error('Google sync error:', err);
     if (err && err.message === 'TOKEN_EXPIRED') {
+      // Try silent refresh once before asking the user to reconnect
+      if (window.GoogleSync && typeof window.GoogleSync.trySilentRefresh === 'function') {
+        window.GoogleSync.trySilentRefresh().then((ok) => {
+          if (ok) {
+            googleMode = true;
+            updateGoogleHeaderUI();
+            syncFromGoogle(true);
+          } else {
+            googleMode = false;
+            updateGoogleHeaderUI();
+            showToast('פג תוקף ההתחברות ל-Google — לחצי על "התחבר עם Google" לחידוש');
+          }
+        });
+        return;
+      }
       googleMode = false;
       updateGoogleHeaderUI();
       showToast('פג תוקף ההתחברות ל-Google — לחצי על "התחבר עם Google" לחידוש');
@@ -2975,10 +2990,148 @@
   // Event Binding
   // =========================================================================
 
+  // =========================================================================
+  // Mobile UX Helpers: Auto-Hiding Chrome on Scroll & Calendar Swipe
+  // =========================================================================
+
+  let mobileChromeLockUntil = 0;
+
+  function setMobileChromeHidden(hidden) {
+    const shell = document.querySelector('.app-shell');
+    if (!shell) return;
+    if (window.innerWidth > 960) {
+      shell.classList.remove('mobile-chrome-hidden');
+      return;
+    }
+    const currentlyHidden = shell.classList.contains('mobile-chrome-hidden');
+    if (currentlyHidden === hidden) return;
+    mobileChromeLockUntil = Date.now() + 260;
+    shell.classList.toggle('mobile-chrome-hidden', hidden);
+  }
+
+  function setupMobileAutoHideChrome() {
+    const scrollers = [
+      document.getElementById('calendarBodyScroll'),
+      document.getElementById('panelTasksContainer'),
+      document.getElementById('viewOverview'),
+    ].filter(Boolean);
+
+    scrollers.forEach((el) => {
+      let lastTop = el.scrollTop;
+      el.addEventListener(
+        'scroll',
+        () => {
+          if (window.innerWidth > 960) {
+            setMobileChromeHidden(false);
+            lastTop = el.scrollTop;
+            return;
+          }
+          const curTop = el.scrollTop;
+          if (Date.now() < mobileChromeLockUntil) {
+            lastTop = curTop;
+            return;
+          }
+          const delta = curTop - lastTop;
+          if (curTop <= 16) {
+            setMobileChromeHidden(false);
+          } else if (delta > 8 && curTop > 36) {
+            setMobileChromeHidden(true);
+          } else if (delta < -8) {
+            setMobileChromeHidden(false);
+          }
+          lastTop = curTop;
+        },
+        { passive: true }
+      );
+    });
+  }
+
+  function navigateCalendarPeriod(direction, animate = false) {
+    // direction: +1 = next day/week/month, -1 = previous day/week/month
+    if (state.ui.calendarMode === 'month') {
+      currentDate = new Date(currentDate.getFullYear(), currentDate.getMonth() + direction, 1);
+    } else {
+      const step = state.ui.calendarMode === 'day' ? direction : direction * 7;
+      currentDate = addDays(currentDate, step);
+    }
+    renderCalendar();
+    ensureDateRangeSynced();
+
+    if (animate) {
+      const gridEl = document.getElementById('calendarGrid');
+      if (gridEl) {
+        const cls = direction > 0 ? 'cal-swipe-next' : 'cal-swipe-prev';
+        gridEl.classList.remove('cal-swipe-next', 'cal-swipe-prev');
+        void gridEl.offsetWidth;
+        gridEl.classList.add(cls);
+        setTimeout(() => gridEl.classList.remove(cls), 200);
+      }
+    }
+  }
+
+  function setupMobileCalendarSwipe() {
+    const wrapper = document.getElementById('calendarWrapper');
+    if (!wrapper) return;
+
+    let touchStartX = 0;
+    let touchStartY = 0;
+    let touchStartTime = 0;
+    let tracking = false;
+
+    wrapper.addEventListener(
+      'touchstart',
+      (e) => {
+        if (window.innerWidth > 960 || e.touches.length !== 1) {
+          tracking = false;
+          return;
+        }
+        // In weekly mode on narrow phones, allow native horizontal scrolling across the 7 days
+        const scrollEl = document.getElementById('calendarBodyScroll');
+        if (state.ui.calendarMode === 'week' && scrollEl && scrollEl.scrollWidth > scrollEl.clientWidth + 10) {
+          tracking = false;
+          return;
+        }
+        touchStartX = e.touches[0].clientX;
+        touchStartY = e.touches[0].clientY;
+        touchStartTime = Date.now();
+        tracking = true;
+      },
+      { passive: true }
+    );
+
+    wrapper.addEventListener(
+      'touchend',
+      (e) => {
+        if (!tracking || !e.changedTouches || e.changedTouches.length !== 1) return;
+        tracking = false;
+        const dx = e.changedTouches[0].clientX - touchStartX;
+        const dy = e.changedTouches[0].clientY - touchStartY;
+        const dt = Date.now() - touchStartTime;
+
+        if (Math.abs(dx) >= 55 && Math.abs(dx) > Math.abs(dy) * 1.5 && dt < 650) {
+          // RTL Hebrew calendar: swiping right pulls the next day (from left) in; swiping left pulls previous day (from right) in
+          navigateCalendarPeriod(dx > 0 ? 1 : -1, true);
+        }
+      },
+      { passive: true }
+    );
+  }
+
+  function setCalendarsDropdownOpen(open) {
+    const calDropdown = document.getElementById('calendarsDropdown');
+    const calBackdrop = document.getElementById('calendarsBackdrop');
+    const calFilterBtn = document.getElementById('btnCalendarsFilter');
+    if (calDropdown) calDropdown.hidden = !open;
+    if (calBackdrop) calBackdrop.hidden = !open;
+    if (calFilterBtn) calFilterBtn.setAttribute('aria-expanded', String(open));
+    if (open) setMobileChromeHidden(false);
+  }
+
   function bindEvents() {
     // 1. Top View Switcher
     document.querySelectorAll('.view-tab').forEach((tab) => {
       tab.addEventListener('click', () => {
+        setMobileChromeHidden(false);
         state.ui.activeView = tab.dataset.view;
         saveState(state, true);
         applyActiveView();
@@ -2988,7 +3141,10 @@
     // 2. Top Header Actions & Google Sync Controls
     document.getElementById('btnGoogleConnect').addEventListener('click', () => {
       if (window.GoogleSync && !window.GoogleSync.isFileProtocol() && window.GoogleSync.getClientId()) {
-        window.GoogleSync.requestSignIn('consent')
+        // If previously connected, try zero-consent prompt '' first for smooth 1-tap reconnect
+        const preferredPrompt = window.GoogleSync.hasRememberedSession() ? '' : 'consent';
+        window.GoogleSync.requestSignIn(preferredPrompt)
+          .catch(() => (preferredPrompt === '' ? window.GoogleSync.requestSignIn('consent') : Promise.reject(new Error('SIGNIN_FAILED'))))
           .then(() => syncFromGoogle(false))
           .catch((err) => {
             if (err && (err.message === 'MISSING_CLIENT_ID' || err.message === 'FILE_PROTOCOL')) {
@@ -3048,14 +3204,21 @@
       showToast('התנתקת מ-Google וחזרת למצב המקומי');
     });
 
-    // Calendars Filter Dropdown
+    // Calendars Filter Dropdown / Mobile Bottom Sheet
     const calFilterBtn = document.getElementById('btnCalendarsFilter');
     const calDropdown = document.getElementById('calendarsDropdown');
     calFilterBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      const willOpen = calDropdown.hidden;
-      calDropdown.hidden = !willOpen;
-      calFilterBtn.setAttribute('aria-expanded', String(willOpen));
+      setCalendarsDropdownOpen(calDropdown.hidden);
+    });
+
+    document.getElementById('calendarsBackdrop').addEventListener('click', () => {
+      setCalendarsDropdownOpen(false);
+    });
+
+    document.getElementById('btnCloseCalendarsDropdown').addEventListener('click', (e) => {
+      e.stopPropagation();
+      setCalendarsDropdownOpen(false);
     });
 
     document.getElementById('btnSelectAllCalendars').addEventListener('click', (e) => {
@@ -3116,6 +3279,7 @@
     // 3. Mobile Pane Switcher (Schedule View)
     document.querySelectorAll('.mobile-pane-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
+        setMobileChromeHidden(false);
         const pane = btn.dataset.pane;
         document.querySelectorAll('.mobile-pane-btn').forEach((b) => b.classList.toggle('active', b === btn));
         document.getElementById('scheduleLayout').dataset.mobilePane = pane;
@@ -3186,25 +3350,11 @@
     });
 
     document.getElementById('btnPrevPeriod').addEventListener('click', () => {
-      if (state.ui.calendarMode === 'month') {
-        currentDate = new Date(currentDate.getFullYear(), currentDate.getMonth() - 1, 1);
-      } else {
-        const step = state.ui.calendarMode === 'day' ? -1 : -7;
-        currentDate = addDays(currentDate, step);
-      }
-      renderCalendar();
-      ensureDateRangeSynced();
+      navigateCalendarPeriod(-1, false);
     });
 
     document.getElementById('btnNextPeriod').addEventListener('click', () => {
-      if (state.ui.calendarMode === 'month') {
-        currentDate = new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 1);
-      } else {
-        const step = state.ui.calendarMode === 'day' ? 1 : 7;
-        currentDate = addDays(currentDate, step);
-      }
-      renderCalendar();
-      ensureDateRangeSynced();
+      navigateCalendarPeriod(1, false);
     });
 
     document.querySelectorAll('[data-cal-mode]').forEach((btn) => {
@@ -3220,8 +3370,7 @@
       // Close calendars dropdown if clicking outside it
       const calDd = document.getElementById('calendarsDropdown');
       if (calDd && !calDd.hidden && !e.target.closest('#calendarsFilterWrap')) {
-        calDd.hidden = true;
-        document.getElementById('btnCalendarsFilter').setAttribute('aria-expanded', 'false');
+        setCalendarsDropdownOpen(false);
       }
 
       // Clicking an all-day event pill
@@ -4055,9 +4204,14 @@
       if (typeof cb === 'function') cb();
     });
 
-    // 15. Escape Key closes topmost open modal
+    // 15. Escape Key closes topmost open modal or calendars sheet
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
+        const calDd = document.getElementById('calendarsDropdown');
+        if (calDd && !calDd.hidden) {
+          setCalendarsDropdownOpen(false);
+          return;
+        }
         const openModals = Array.from(document.querySelectorAll('.modal-backdrop.open'));
         if (openModals.length > 0) {
           closeModal(openModals[openModals.length - 1].id);
@@ -4071,16 +4225,33 @@
   // =========================================================================
 
   function init() {
+    // Always open on "מבט-על" (Overview) by default on app launch
+    state.ui.activeView = 'overview';
+
     bindEvents();
+    setupMobileAutoHideChrome();
+    setupMobileCalendarSwipe();
     updateGoogleHeaderUI();
     applyActiveView();
     scrollCalendarToMorning();
 
-    // Auto-restore Google connection within the same browser session
-    if (window.GoogleSync && !window.GoogleSync.isFileProtocol() && window.GoogleSync.restoreSession()) {
-      googleMode = true;
-      updateGoogleHeaderUI();
-      syncFromGoogle(true);
+    // Auto-restore Google connection from localStorage, or attempt Silent Refresh if expired
+    if (window.GoogleSync && !window.GoogleSync.isFileProtocol()) {
+      const authStatus = window.GoogleSync.restoreSession();
+      if (authStatus === 'valid') {
+        googleMode = true;
+        updateGoogleHeaderUI();
+        syncFromGoogle(true);
+      } else if (authStatus === 'expired') {
+        // Attempt silent background token refresh before requiring manual tap
+        window.GoogleSync.trySilentRefresh().then((ok) => {
+          if (ok) {
+            googleMode = true;
+            updateGoogleHeaderUI();
+            syncFromGoogle(true);
+          }
+        });
+      }
     }
 
     // Keep current-time red line fresh every minute
@@ -4090,22 +4261,50 @@
       }
     }, 60 * 1000);
 
-    // Background auto-refresh from Google every 3 minutes
-    setInterval(() => {
-      if (isGoogleMode() && !document.hidden) {
-        syncFromGoogle(true);
+    // Background auto-refresh from Google every 3 minutes (+ proactive silent token renewal)
+    setInterval(async () => {
+      if (!document.hidden && window.GoogleSync && !window.GoogleSync.isFileProtocol()) {
+        if (isGoogleMode()) {
+          if (window.GoogleSync.isTokenExpiringSoon()) {
+            await window.GoogleSync.trySilentRefresh();
+          }
+          syncFromGoogle(true);
+        } else if (window.GoogleSync.hasRememberedSession()) {
+          const ok = await window.GoogleSync.trySilentRefresh();
+          if (ok) {
+            googleMode = true;
+            updateGoogleHeaderUI();
+            syncFromGoogle(true);
+          }
+        }
       }
     }, AUTO_SYNC_INTERVAL_MS);
 
-    // Refresh automatically when returning to the dashboard tab after > 60 seconds
-    document.addEventListener('visibilitychange', () => {
-      if (!document.hidden && isGoogleMode() && Date.now() - lastSyncAt > 60 * 1000) {
-        syncFromGoogle(true);
+    // Refresh automatically when returning to the app after > 60 seconds
+    document.addEventListener('visibilitychange', async () => {
+      if (document.hidden || !window.GoogleSync || window.GoogleSync.isFileProtocol()) return;
+      if (isGoogleMode()) {
+        if (window.GoogleSync.isTokenExpiringSoon()) {
+          await window.GoogleSync.trySilentRefresh();
+        }
+        if (Date.now() - lastSyncAt > 60 * 1000) {
+          syncFromGoogle(true);
+        }
+      } else if (window.GoogleSync.hasRememberedSession()) {
+        const ok = await window.GoogleSync.trySilentRefresh();
+        if (ok) {
+          googleMode = true;
+          updateGoogleHeaderUI();
+          syncFromGoogle(true);
+        }
       }
     });
 
-    // Keep Free Canvas heights accurate on window resize
+    // Keep Free Canvas & mobile chrome consistent on window resize
     window.addEventListener('resize', () => {
+      if (window.innerWidth > 960) {
+        setMobileChromeHidden(false);
+      }
       if (state.ui.activeView === 'overview') {
         ensureFreeCanvasPositions();
       }

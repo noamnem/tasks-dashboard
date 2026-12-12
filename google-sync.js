@@ -6,7 +6,7 @@
   'use strict';
 
   const CLIENT_ID_STORAGE_KEY = 'personal_dashboard_google_client_id_v1';
-  const SESSION_TOKEN_KEY = 'personal_dashboard_google_session_v1';
+  const AUTH_STORAGE_KEY = 'personal_dashboard_google_auth_v1';
 
   const SCOPES = [
     'https://www.googleapis.com/auth/calendar',
@@ -32,6 +32,7 @@
   let accessToken = null;
   let tokenExpiresAt = 0;
   let userProfile = null;
+  let wasPreviouslyConnected = false;
   let tokenClient = null;
   let initializedClientId = null;
 
@@ -71,28 +72,53 @@
 
   function restoreSession() {
     try {
-      const raw = sessionStorage.getItem(SESSION_TOKEN_KEY);
-      if (!raw) return false;
+      const raw = localStorage.getItem(AUTH_STORAGE_KEY);
+      if (!raw) return 'none';
       const parsed = JSON.parse(raw);
-      if (parsed && parsed.accessToken && parsed.expiresAt && Date.now() < parsed.expiresAt - 30000) {
+      if (!parsed || typeof parsed !== 'object') return 'none';
+
+      userProfile = parsed.userProfile || null;
+      wasPreviouslyConnected = Boolean(parsed.wasConnected);
+
+      if (parsed.accessToken && parsed.expiresAt && Date.now() < parsed.expiresAt - 30000) {
         accessToken = parsed.accessToken;
         tokenExpiresAt = parsed.expiresAt;
-        userProfile = parsed.userProfile || null;
-        return true;
+        return 'valid';
+      }
+      if (wasPreviouslyConnected) {
+        return 'expired';
       }
     } catch (_) {}
-    return false;
+    return 'none';
   }
 
-  function persistSession() {
+  function persistSession(keepRemembered = true) {
     try {
       if (accessToken) {
-        sessionStorage.setItem(
-          SESSION_TOKEN_KEY,
-          JSON.stringify({ accessToken, expiresAt: tokenExpiresAt, userProfile })
+        wasPreviouslyConnected = true;
+        localStorage.setItem(
+          AUTH_STORAGE_KEY,
+          JSON.stringify({
+            accessToken,
+            expiresAt: tokenExpiresAt,
+            userProfile,
+            wasConnected: true,
+          })
+        );
+      } else if (keepRemembered && wasPreviouslyConnected) {
+        // Keep userProfile + wasConnected flag so Silent Refresh can run on next open
+        localStorage.setItem(
+          AUTH_STORAGE_KEY,
+          JSON.stringify({
+            accessToken: null,
+            expiresAt: 0,
+            userProfile,
+            wasConnected: true,
+          })
         );
       } else {
-        sessionStorage.removeItem(SESSION_TOKEN_KEY);
+        wasPreviouslyConnected = false;
+        localStorage.removeItem(AUTH_STORAGE_KEY);
       }
     } catch (_) {}
   }
@@ -101,8 +127,35 @@
     return Boolean(accessToken && Date.now() < tokenExpiresAt - 15000);
   }
 
+  function isTokenExpiringSoon() {
+    return Boolean(accessToken && Date.now() >= tokenExpiresAt - 6 * 60 * 1000);
+  }
+
+  function hasRememberedSession() {
+    return wasPreviouslyConnected;
+  }
+
   function getUser() {
     return userProfile;
+  }
+
+  function waitForGisReady(timeoutMs = 5000) {
+    return new Promise((resolve) => {
+      if (window.google && window.google.accounts && window.google.accounts.oauth2) {
+        resolve(true);
+        return;
+      }
+      const start = Date.now();
+      const timer = setInterval(() => {
+        if (window.google && window.google.accounts && window.google.accounts.oauth2) {
+          clearInterval(timer);
+          resolve(true);
+        } else if (Date.now() - start >= timeoutMs) {
+          clearInterval(timer);
+          resolve(false);
+        }
+      }, 150);
+    });
   }
 
   function pad2(n) {
@@ -153,7 +206,7 @@
   // Auth (Google Identity Services)
   // =========================================================================
 
-  function requestSignIn(promptMode = 'consent') {
+  function requestSignIn(promptMode = 'consent', loginHint = null) {
     return new Promise((resolve, reject) => {
       if (isFileProtocol()) {
         reject(new Error('FILE_PROTOCOL'));
@@ -169,9 +222,35 @@
         return;
       }
 
+      let settled = false;
+      const isSilent = promptMode === '';
+      let silentTimer = null;
+      if (isSilent) {
+        silentTimer = setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            reject(new Error('SILENT_TIMEOUT'));
+          }
+        }, 6500);
+      }
+
+      const doneResolve = (val) => {
+        if (settled) return;
+        settled = true;
+        if (silentTimer) clearTimeout(silentTimer);
+        resolve(val);
+      };
+
+      const doneReject = (err) => {
+        if (settled) return;
+        settled = true;
+        if (silentTimer) clearTimeout(silentTimer);
+        reject(err);
+      };
+
       const callback = async (resp) => {
         if (resp.error) {
-          reject(new Error(resp.error_description || resp.error));
+          doneReject(new Error(resp.error_description || resp.error));
           return;
         }
         accessToken = resp.access_token;
@@ -180,10 +259,14 @@
         try {
           userProfile = await fetchUserProfile();
         } catch (_) {
-          userProfile = { email: '', name: 'חשבון Google' };
+          userProfile = userProfile || { email: '', name: 'חשבון Google' };
         }
-        persistSession();
-        resolve({ accessToken, userProfile });
+        persistSession(true);
+        doneResolve({ accessToken, userProfile });
+      };
+
+      const errorCallback = (err) => {
+        doneReject(new Error((err && (err.message || err.type)) || 'POPUP_BLOCKED'));
       };
 
       if (!tokenClient || initializedClientId !== clientId) {
@@ -191,14 +274,33 @@
           client_id: clientId,
           scope: SCOPES,
           callback,
+          error_callback: errorCallback,
         });
         initializedClientId = clientId;
       } else {
         tokenClient.callback = callback;
+        tokenClient.error_callback = errorCallback;
       }
 
-      tokenClient.requestAccessToken({ prompt: promptMode });
+      const reqOpts = { prompt: promptMode };
+      const hintEmail = loginHint || (userProfile && userProfile.email) || '';
+      if (hintEmail) {
+        reqOpts.hint = hintEmail;
+      }
+      tokenClient.requestAccessToken(reqOpts);
     });
+  }
+
+  async function trySilentRefresh() {
+    if (isFileProtocol() || !getClientId()) return false;
+    const ready = await waitForGisReady(5000);
+    if (!ready) return false;
+    try {
+      await requestSignIn('', (userProfile && userProfile.email) || null);
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   function signOut() {
@@ -206,7 +308,7 @@
     accessToken = null;
     tokenExpiresAt = 0;
     userProfile = null;
-    persistSession();
+    persistSession(false);
     if (tokenToRevoke && window.google && window.google.accounts && window.google.accounts.oauth2) {
       try {
         window.google.accounts.oauth2.revoke(tokenToRevoke, () => {});
@@ -231,7 +333,7 @@
     if (res.status === 401) {
       accessToken = null;
       tokenExpiresAt = 0;
-      persistSession();
+      persistSession(true);
       throw new Error('TOKEN_EXPIRED');
     }
     if (res.status === 204) return null;
@@ -517,8 +619,11 @@
     setClientId,
     restoreSession,
     isConnected,
+    isTokenExpiringSoon,
+    hasRememberedSession,
     getUser,
     requestSignIn,
+    trySilentRefresh,
     signOut,
     fetchCalendars,
     fetchEventsForCalendars,

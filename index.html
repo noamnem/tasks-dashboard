@@ -51,11 +51,11 @@
       <nav class="view-switcher" role="tablist" aria-label="מעבר בין תצוגות">
         <button
           type="button"
-          class="view-tab active"
+          class="view-tab"
           id="tabSchedule"
           data-view="schedule"
           role="tab"
-          aria-selected="true"
+          aria-selected="false"
         >
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="3" y="4" width="18" height="18" rx="3"></rect>
@@ -66,11 +66,11 @@
         </button>
         <button
           type="button"
-          class="view-tab"
+          class="view-tab active"
           id="tabOverview"
           data-view="overview"
           role="tab"
-          aria-selected="false"
+          aria-selected="true"
         >
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="3" y="3" width="7" height="7" rx="1.5"></rect>
@@ -117,7 +117,7 @@
     <!-- Main Content Area -->
     <main class="main-area">
       <!-- ==================== VIEW 1: SCHEDULE & TASKS ==================== -->
-      <section class="view-section active" id="viewSchedule" aria-label="תצוגת תכנון ולוז">
+      <section class="view-section" id="viewSchedule" aria-label="תצוגת תכנון ולוז">
         <!-- Mobile Sub-Tab Switcher (visible on small screens) -->
         <div class="mobile-pane-switcher" role="tablist" aria-label="מעבר בין משימות ליומן בנייד">
           <button type="button" class="mobile-pane-btn active" data-pane="calendar">
@@ -249,10 +249,14 @@
                     <span>יומנים</span>
                     <span class="cal-filter-badge" id="calendarsFilterBadge"></span>
                   </button>
+                  <div class="calendars-sheet-backdrop" id="calendarsBackdrop" hidden></div>
                   <div class="calendars-dropdown" id="calendarsDropdown" hidden>
                     <div class="calendars-dropdown-head">
                       <span>היומנים שלי ב-Google</span>
-                      <button type="button" class="btn-link" id="btnSelectAllCalendars">הצג הכול</button>
+                      <div class="calendars-dropdown-head-actions">
+                        <button type="button" class="btn-link" id="btnSelectAllCalendars">הצג הכול</button>
+                        <button type="button" class="btn btn-ghost btn-icon-sm calendars-close-btn" id="btnCloseCalendarsDropdown" aria-label="סגירה">×</button>
+                      </div>
                     </div>
                     <div class="calendars-dropdown-list" id="calendarsDropdownList"></div>
                   </div>
@@ -278,7 +282,7 @@
       </section>
 
       <!-- ==================== VIEW 2: OVERVIEW GRID ==================== -->
-      <section class="view-section" id="viewOverview" aria-label="תצוגת מבט-על">
+      <section class="view-section active" id="viewOverview" aria-label="תצוגת מבט-על">
         <div class="overview-toolbar">
           <div class="overview-heading">
             <h2>מבט-על על הרשימות</h2>
