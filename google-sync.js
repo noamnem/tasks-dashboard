@@ -7,6 +7,7 @@
 
   const CLIENT_ID_STORAGE_KEY = 'personal_dashboard_google_client_id_v1';
   const AUTH_STORAGE_KEY = 'personal_dashboard_google_auth_v1';
+  const PROACTIVE_REFRESH_MARGIN_MS = 8 * 60 * 1000; // Proactive silent refresh ~8 minutes before token expiry
 
   const SCOPES = [
     'https://www.googleapis.com/auth/calendar',
@@ -71,6 +72,9 @@
   let wasPreviouslyConnected = false;
   let tokenClient = null;
   let initializedClientId = null;
+  let silentRefreshPromise = null;
+  let proactiveRefreshTimer = null;
+  let onTokenRefreshedCallback = null;
 
   // =========================================================================
   // Helpers
@@ -119,6 +123,7 @@
       if (parsed.accessToken && parsed.expiresAt && Date.now() < parsed.expiresAt - 30000) {
         accessToken = parsed.accessToken;
         tokenExpiresAt = parsed.expiresAt;
+        scheduleProactiveRefresh();
         return 'valid';
       }
       if (wasPreviouslyConnected) {
@@ -164,7 +169,36 @@
   }
 
   function isTokenExpiringSoon() {
-    return Boolean(accessToken && Date.now() >= tokenExpiresAt - 6 * 60 * 1000);
+    return Boolean(accessToken && Date.now() >= tokenExpiresAt - PROACTIVE_REFRESH_MARGIN_MS);
+  }
+
+  function setOnTokenRefreshed(fn) {
+    onTokenRefreshedCallback = typeof fn === 'function' ? fn : null;
+  }
+
+  function clearProactiveRefreshTimer() {
+    if (proactiveRefreshTimer) {
+      clearTimeout(proactiveRefreshTimer);
+      proactiveRefreshTimer = null;
+    }
+  }
+
+  function scheduleProactiveRefresh() {
+    clearProactiveRefreshTimer();
+    if (!accessToken || !tokenExpiresAt) return;
+    const msUntilProactive = tokenExpiresAt - Date.now() - PROACTIVE_REFRESH_MARGIN_MS;
+    const delay = Math.max(15000, msUntilProactive);
+    proactiveRefreshTimer = setTimeout(async () => {
+      proactiveRefreshTimer = null;
+      if (!accessToken || !wasPreviouslyConnected) return;
+      if (document.hidden) return; // Will refresh immediately on visibilitychange / focus when returning
+      const ok = await trySilentRefresh();
+      if (ok && typeof onTokenRefreshedCallback === 'function') {
+        try {
+          onTokenRefreshedCallback();
+        } catch (_) {}
+      }
+    }, delay);
   }
 
   function hasRememberedSession() {
@@ -341,6 +375,7 @@
           userProfile = userProfile || { email: '', name: 'חשבון Google' };
         }
         persistSession(true);
+        scheduleProactiveRefresh();
         doneResolve({ accessToken, userProfile });
       };
 
@@ -348,13 +383,17 @@
         doneReject(new Error((err && (err.message || err.type)) || 'POPUP_BLOCKED'));
       };
 
+      const hintEmail = loginHint || (userProfile && userProfile.email) || '';
+
       if (!tokenClient || initializedClientId !== clientId) {
-        tokenClient = window.google.accounts.oauth2.initTokenClient({
+        const initCfg = {
           client_id: clientId,
           scope: SCOPES,
           callback,
           error_callback: errorCallback,
-        });
+        };
+        if (hintEmail) initCfg.hint = hintEmail;
+        tokenClient = window.google.accounts.oauth2.initTokenClient(initCfg);
         initializedClientId = clientId;
       } else {
         tokenClient.callback = callback;
@@ -362,9 +401,9 @@
       }
 
       const reqOpts = { prompt: promptMode };
-      const hintEmail = loginHint || (userProfile && userProfile.email) || '';
       if (hintEmail) {
         reqOpts.hint = hintEmail;
+        reqOpts.login_hint = hintEmail;
       }
       tokenClient.requestAccessToken(reqOpts);
     });
@@ -372,17 +411,26 @@
 
   async function trySilentRefresh() {
     if (isFileProtocol() || !getClientId()) return false;
-    const ready = await waitForGisReady(5000);
-    if (!ready) return false;
-    try {
-      await requestSignIn('', (userProfile && userProfile.email) || null);
-      return true;
-    } catch (_) {
-      return false;
-    }
+    if (silentRefreshPromise) return silentRefreshPromise;
+
+    silentRefreshPromise = (async () => {
+      const ready = await waitForGisReady(5000);
+      if (!ready) return false;
+      try {
+        await requestSignIn('', (userProfile && userProfile.email) || null);
+        return true;
+      } catch (_) {
+        return false;
+      } finally {
+        silentRefreshPromise = null;
+      }
+    })();
+
+    return silentRefreshPromise;
   }
 
   function signOut() {
+    clearProactiveRefreshTimer();
     const tokenToRevoke = accessToken;
     accessToken = null;
     tokenExpiresAt = 0;
@@ -1064,6 +1112,7 @@
     restoreSession,
     isConnected,
     isTokenExpiringSoon,
+    setOnTokenRefreshed,
     hasRememberedSession,
     getUser,
     requestSignIn,

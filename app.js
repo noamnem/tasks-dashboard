@@ -5,9 +5,10 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '8';
+  const APP_VERSION = '9';
   const STORAGE_KEY = 'personal_tasks_dashboard_v1';
   const GOOGLE_META_KEY = 'personal_dashboard_google_meta_v1';
+  const LOCAL_OVERVIEW_LAYOUT_KEY = 'personal_dashboard_local_overview_layout_v1';
   const RECENT_COLORS_KEY = 'personal_dashboard_recent_colors_v1';
   const MAX_RECENT_COLORS = 8;
   const AUTO_SYNC_INTERVAL_MS = 3 * 60 * 1000; // Auto-refresh every 3 minutes
@@ -399,8 +400,11 @@
   let googleMode = false;
   let googleCalendars = [];
   let googleMeta = loadGoogleMeta();
+  let localOverviewLayout = loadLocalOverviewLayout();
   let isSyncingGoogle = false;
   let lastSyncAt = 0;
+  let lastResumeCheckAt = 0;
+  let autoSyncTimer = null;
   let syncedRangeStart = null;
   let syncedRangeEnd = null;
   let editingCalendarColorId = null;
@@ -409,6 +413,80 @@
   let editingEventOriginalRRuleStr = '';
   let recentColors = loadRecentColors();
   let cloudPushTimer = null;
+
+  function loadLocalOverviewLayout() {
+    try {
+      const raw = localStorage.getItem(LOCAL_OVERVIEW_LAYOUT_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          return parsed;
+        }
+      }
+    } catch (_) {}
+    // One-time seamless migration from previous local googleMeta.listMeta so this device keeps its existing layout
+    const migrated = {};
+    if (googleMeta && googleMeta.listMeta && typeof googleMeta.listMeta === 'object') {
+      Object.entries(googleMeta.listMeta).forEach(([listId, meta]) => {
+        if (!meta || typeof meta !== 'object') return;
+        const entry = {};
+        if (typeof meta.collapsed === 'boolean') entry.collapsed = meta.collapsed;
+        if (typeof meta.x === 'number') entry.x = meta.x;
+        if (typeof meta.y === 'number') entry.y = meta.y;
+        if (typeof meta.width === 'number') entry.w = meta.width;
+        if (typeof meta.height === 'number') entry.h = meta.height;
+        if (typeof meta.z === 'number') entry.z = meta.z;
+        if (Object.keys(entry).length > 0) {
+          migrated[listId] = entry;
+        }
+      });
+    }
+    try {
+      if (Object.keys(migrated).length > 0) {
+        localStorage.setItem(LOCAL_OVERVIEW_LAYOUT_KEY, JSON.stringify(migrated));
+      }
+    } catch (_) {}
+    return migrated;
+  }
+
+  function saveLocalOverviewLayout() {
+    if (state && state.ui) {
+      const listIds = new Set([
+        ...Object.keys(localOverviewLayout || {}),
+        ...(state.lists || []).map((l) => l.id),
+        ...Object.keys(state.ui.collapsedLists || {}),
+        ...Object.keys(state.ui.cardLayout || {}),
+        ...Object.keys(state.ui.cardWidths || {}),
+      ]);
+      listIds.forEach((listId) => {
+        const prev = localOverviewLayout[listId] || {};
+        const lay = (state.ui.cardLayout && state.ui.cardLayout[listId]) || {};
+        const hasCollapsed =
+          state.ui.collapsedLists && Object.prototype.hasOwnProperty.call(state.ui.collapsedLists, listId);
+        const w =
+          typeof lay.w === 'number'
+            ? lay.w
+            : state.ui.cardWidths && typeof state.ui.cardWidths[listId] === 'number'
+              ? state.ui.cardWidths[listId]
+              : typeof prev.w === 'number'
+                ? prev.w
+                : null;
+        localOverviewLayout[listId] = {
+          collapsed: hasCollapsed ? Boolean(state.ui.collapsedLists[listId]) : Boolean(prev.collapsed),
+          x: typeof lay.x === 'number' ? lay.x : typeof prev.x === 'number' ? prev.x : null,
+          y: typeof lay.y === 'number' ? lay.y : typeof prev.y === 'number' ? prev.y : null,
+          w,
+          h: lay.h === null ? null : typeof lay.h === 'number' ? lay.h : typeof prev.h === 'number' ? prev.h : null,
+          z: typeof lay.z === 'number' ? lay.z : typeof prev.z === 'number' ? prev.z : null,
+        };
+      });
+    }
+    try {
+      localStorage.setItem(LOCAL_OVERVIEW_LAYOUT_KEY, JSON.stringify(localOverviewLayout));
+    } catch (err) {
+      console.warn('Could not persist local overview card layout.', err);
+    }
+  }
 
   function loadRecentColors() {
     try {
@@ -552,11 +630,20 @@
         if (dur !== undefined) compactTaskMeta[tid].durationMinutes = dur;
       }
     });
+    // Sync ONLY list color & order across devices; card collapse/position/width/height stay strictly local per device
+    const syncedListMeta = {};
+    Object.entries(googleMeta.listMeta || {}).forEach(([lid, m]) => {
+      if (!m || typeof m !== 'object') return;
+      syncedListMeta[lid] = {
+        color: m.color,
+        order: typeof m.order === 'number' ? m.order : 0,
+      };
+    });
     return {
       v: 1,
       updatedAt: googleMeta.updatedAt || Date.now(),
       tags: Array.isArray(googleMeta.tags) ? googleMeta.tags : null,
-      listMeta: googleMeta.listMeta || {},
+      listMeta: syncedListMeta,
       taskMeta: compactTaskMeta,
       calendarColors: googleMeta.calendarColors || {},
       calendarVisibility: googleMeta.calendarVisibility || {},
@@ -572,7 +659,16 @@
       googleMeta.tags = cloud.tags.map((t) => ({ ...t }));
     }
     if (cloud.listMeta && typeof cloud.listMeta === 'object') {
-      googleMeta.listMeta = Object.assign({}, cloud.listMeta);
+      // Import ONLY list color & order from cloud; never touch this device's local card collapse/position/size
+      const cleanListMeta = {};
+      Object.entries(cloud.listMeta).forEach(([lid, m]) => {
+        if (!m || typeof m !== 'object') return;
+        cleanListMeta[lid] = {
+          color: m.color,
+          order: typeof m.order === 'number' ? m.order : 0,
+        };
+      });
+      googleMeta.listMeta = cleanListMeta;
     }
     if (cloud.calendarColors && typeof cloud.calendarColors === 'object') {
       googleMeta.calendarColors = Object.assign({}, cloud.calendarColors);
@@ -631,19 +727,12 @@
 
   function saveGoogleMeta(pushToCloud = true) {
     if (googleMode) {
-      // Snapshot current custom tags, list styles/positions/sizes, and task metadata keyed by Google IDs
+      // Snapshot synced custom tags, list colors/order, and task metadata keyed by Google IDs
       googleMeta.tags = (state.tags || []).map((t) => ({ ...t }));
       state.lists.forEach((l) => {
-        const lay = (state.ui.cardLayout && state.ui.cardLayout[l.id]) || {};
         googleMeta.listMeta[l.id] = {
           color: l.color,
           order: l.order ?? 0,
-          width: lay.w || (state.ui.cardWidths && state.ui.cardWidths[l.id]) || null,
-          height: lay.h || null,
-          x: typeof lay.x === 'number' ? lay.x : null,
-          y: typeof lay.y === 'number' ? lay.y : null,
-          z: typeof lay.z === 'number' ? lay.z : null,
-          collapsed: Boolean(state.ui.collapsedLists && state.ui.collapsedLists[l.id]),
         };
       });
       state.tasks.forEach((t) => {
@@ -660,6 +749,7 @@
         googleMeta.updatedAt = Date.now();
       }
     }
+    saveLocalOverviewLayout();
     try {
       localStorage.setItem(GOOGLE_META_KEY, JSON.stringify(googleMeta));
     } catch (err) {
@@ -999,6 +1089,7 @@
         window.GoogleSync.trySilentRefresh().then((ok) => {
           if (ok) {
             googleMode = true;
+            startAutoSyncTimer();
             updateGoogleHeaderUI();
             syncFromGoogle(true);
           } else {
@@ -1017,8 +1108,60 @@
     showToast(fallbackMsg);
   }
 
+  async function ensureFreshSessionAndSync({ silent = true, forceSync = false, minGapMs = 0 } = {}) {
+    if (!window.GoogleSync || window.GoogleSync.isFileProtocol()) return;
+    try {
+      if (isGoogleMode()) {
+        if (window.GoogleSync.isTokenExpiringSoon()) {
+          await window.GoogleSync.trySilentRefresh();
+        }
+        if (forceSync || Date.now() - lastSyncAt >= minGapMs) {
+          await syncFromGoogle(silent);
+        }
+      } else if (window.GoogleSync.hasRememberedSession()) {
+        const ok = await window.GoogleSync.trySilentRefresh();
+        if (ok) {
+          googleMode = true;
+          startAutoSyncTimer();
+          updateGoogleHeaderUI();
+          await syncFromGoogle(silent);
+        }
+      }
+    } catch (err) {
+      console.warn('Auto session refresh/sync check failed:', err);
+    }
+  }
+
+  function startAutoSyncTimer() {
+    if (autoSyncTimer) return;
+    autoSyncTimer = setInterval(() => {
+      if (document.hidden) return;
+      ensureFreshSessionAndSync({ silent: true, forceSync: true });
+    }, AUTO_SYNC_INTERVAL_MS);
+  }
+
   async function syncFromGoogle(silent = false) {
-    if (!window.GoogleSync || !window.GoogleSync.isConnected()) return;
+    if (!window.GoogleSync) return;
+    if (!window.GoogleSync.isConnected()) {
+      // If token expired, automatically attempt silent refresh before giving up
+      if (window.GoogleSync.hasRememberedSession() && typeof window.GoogleSync.trySilentRefresh === 'function') {
+        const ok = await window.GoogleSync.trySilentRefresh();
+        if (ok) {
+          googleMode = true;
+          startAutoSyncTimer();
+          updateGoogleHeaderUI();
+        } else {
+          googleMode = false;
+          updateGoogleHeaderUI();
+          if (!silent) {
+            showToast('פג תוקף ההתחברות ל-Google — לחצי על "התחבר עם Google" לחידוש');
+          }
+          return;
+        }
+      } else {
+        return;
+      }
+    }
     if (isSyncingGoogle) return;
 
     isSyncingGoogle = true;
@@ -1083,21 +1226,24 @@
         googleMeta.tags = (state.tags || DEFAULT_SAMPLE_TAGS).map((t) => ({ ...t }));
       }
 
-      // Merge Google Task Lists with saved local metadata (colors, order, positions, sizes, collapsed)
+      // Merge Google Task Lists with synced color/order + strictly device-local collapse/position/size
       const mergedLists = rawLists.map((gl, idx) => {
         const meta = googleMeta.listMeta[gl.id] || {};
+        const localLay = localOverviewLayout[gl.id] || {};
         const color = meta.color || COLOR_PALETTE[idx % COLOR_PALETTE.length].hex;
         const order = typeof meta.order === 'number' ? meta.order : idx;
-        if (meta.width) state.ui.cardWidths[gl.id] = meta.width;
-        if (typeof meta.collapsed === 'boolean') state.ui.collapsedLists[gl.id] = meta.collapsed;
+        if (typeof localLay.w === 'number') state.ui.cardWidths[gl.id] = localLay.w;
+        if (typeof localLay.collapsed === 'boolean') {
+          state.ui.collapsedLists[gl.id] = localLay.collapsed;
+        }
         if (!state.ui.cardLayout) state.ui.cardLayout = {};
         const prevLay = state.ui.cardLayout[gl.id] || {};
         state.ui.cardLayout[gl.id] = {
-          x: typeof meta.x === 'number' ? meta.x : prevLay.x,
-          y: typeof meta.y === 'number' ? meta.y : prevLay.y,
-          w: meta.width || prevLay.w || 310,
-          h: meta.height || prevLay.h || null,
-          z: typeof meta.z === 'number' ? meta.z : (prevLay.z || idx + 1),
+          x: typeof localLay.x === 'number' ? localLay.x : prevLay.x,
+          y: typeof localLay.y === 'number' ? localLay.y : prevLay.y,
+          w: typeof localLay.w === 'number' ? localLay.w : (prevLay.w || 310),
+          h: localLay.h === null ? null : typeof localLay.h === 'number' ? localLay.h : (prevLay.h || null),
+          z: typeof localLay.z === 'number' ? localLay.z : (prevLay.z || idx + 1),
         };
         if (state.ui.cardLayout[gl.id].z > canvasMaxZ) {
           canvasMaxZ = state.ui.cardLayout[gl.id].z;
@@ -1178,6 +1324,7 @@
       });
 
       googleMode = true;
+      startAutoSyncTimer();
       state.lists = mergedLists;
       state.tasks = mergedTasks;
       state.events = syncedEvents;
@@ -3519,6 +3666,7 @@
         nextLay.h = finalH;
       }
       state.ui.cardLayout[listId] = nextLay;
+      saveLocalOverviewLayout();
       saveState(state, true);
       updateCanvasMinHeight();
     }
@@ -3595,7 +3743,9 @@
         z: canvasMaxZ,
       });
 
-      saveState();
+      // Keep Free Canvas card positions strictly local per device (do not push to cloud)
+      saveLocalOverviewLayout();
+      saveState(state, true);
       updateCanvasMinHeight();
 
       setTimeout(() => {
@@ -3713,7 +3863,10 @@
         const preferredPrompt = window.GoogleSync.hasRememberedSession() ? '' : 'consent';
         window.GoogleSync.requestSignIn(preferredPrompt)
           .catch(() => (preferredPrompt === '' ? window.GoogleSync.requestSignIn('consent') : Promise.reject(new Error('SIGNIN_FAILED'))))
-          .then(() => syncFromGoogle(false))
+          .then(() => {
+            startAutoSyncTimer();
+            return syncFromGoogle(false);
+          })
           .catch((err) => {
             if (err && (err.message === 'MISSING_CLIENT_ID' || err.message === 'FILE_PROTOCOL')) {
               openGoogleModal();
@@ -3760,6 +3913,7 @@
       window.GoogleSync.requestSignIn('consent')
         .then(() => {
           closeModal('googleModal');
+          startAutoSyncTimer();
           syncFromGoogle(false);
         })
         .catch((err) => {
@@ -4258,7 +4412,9 @@
           showToast('גובה הרשימה הוחזר לאוטומטי');
         }
         state.ui.cardLayout[listId] = lay;
-        saveState();
+        // Keep card size resets strictly local per device (do not push to cloud)
+        saveLocalOverviewLayout();
+        saveState(state, true);
         renderOverviewView();
       }
     });
@@ -5032,6 +5188,14 @@
 
     // Auto-restore Google connection from localStorage, or attempt Silent Refresh if expired
     if (window.GoogleSync && !window.GoogleSync.isFileProtocol()) {
+      if (typeof window.GoogleSync.setOnTokenRefreshed === 'function') {
+        window.GoogleSync.setOnTokenRefreshed(() => {
+          googleMode = true;
+          startAutoSyncTimer();
+          updateGoogleHeaderUI();
+          syncFromGoogle(true);
+        });
+      }
       const authStatus = window.GoogleSync.restoreSession();
       if (authStatus === 'valid') {
         googleMode = true;
@@ -5042,6 +5206,7 @@
         window.GoogleSync.trySilentRefresh().then((ok) => {
           if (ok) {
             googleMode = true;
+            startAutoSyncTimer();
             updateGoogleHeaderUI();
             syncFromGoogle(true);
           }
@@ -5056,44 +5221,21 @@
       }
     }, 60 * 1000);
 
-    // Background auto-refresh from Google every 3 minutes (+ proactive silent token renewal)
-    setInterval(async () => {
-      if (!document.hidden && window.GoogleSync && !window.GoogleSync.isFileProtocol()) {
-        if (isGoogleMode()) {
-          if (window.GoogleSync.isTokenExpiringSoon()) {
-            await window.GoogleSync.trySilentRefresh();
-          }
-          syncFromGoogle(true);
-        } else if (window.GoogleSync.hasRememberedSession()) {
-          const ok = await window.GoogleSync.trySilentRefresh();
-          if (ok) {
-            googleMode = true;
-            updateGoogleHeaderUI();
-            syncFromGoogle(true);
-          }
-        }
-      }
-    }, AUTO_SYNC_INTERVAL_MS);
+    // Resilient background auto-refresh timer every 3 minutes (never stops permanently on token expiry)
+    startAutoSyncTimer();
 
-    // Refresh automatically when returning to the app after > 60 seconds
-    document.addEventListener('visibilitychange', async () => {
+    // Immediately check token (silent refresh if needed) & pull latest updates whenever returning to tab/app
+    const handleReturnToApp = () => {
       if (document.hidden || !window.GoogleSync || window.GoogleSync.isFileProtocol()) return;
-      if (isGoogleMode()) {
-        if (window.GoogleSync.isTokenExpiringSoon()) {
-          await window.GoogleSync.trySilentRefresh();
-        }
-        if (Date.now() - lastSyncAt > 60 * 1000) {
-          syncFromGoogle(true);
-        }
-      } else if (window.GoogleSync.hasRememberedSession()) {
-        const ok = await window.GoogleSync.trySilentRefresh();
-        if (ok) {
-          googleMode = true;
-          updateGoogleHeaderUI();
-          syncFromGoogle(true);
-        }
-      }
-    });
+      const now = Date.now();
+      if (now - lastResumeCheckAt < 4000) return; // Deduplicate back-to-back visibilitychange + focus
+      lastResumeCheckAt = now;
+      ensureFreshSessionAndSync({ silent: true, forceSync: false, minGapMs: 5000 });
+    };
+
+    document.addEventListener('visibilitychange', handleReturnToApp);
+    window.addEventListener('focus', handleReturnToApp);
+    window.addEventListener('online', handleReturnToApp);
 
     // Keep Free Canvas accurate on window resize
     window.addEventListener('resize', () => {
