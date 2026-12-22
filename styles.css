@@ -2739,6 +2739,50 @@ button {
   background: rgba(255, 255, 255, 0.25);
 }
 
+.toast.toast-error {
+  background: #991b1b;
+  border: 1px solid #ef4444;
+  color: #ffffff;
+  font-weight: 500;
+}
+
+.toast-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.toast-retry {
+  border: none;
+  background: #ffffff;
+  color: #991b1b;
+  font-weight: 700;
+  font-size: 12.5px;
+  padding: 5px 11px;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+
+.toast-retry:hover {
+  background: #fee2e2;
+}
+
+.toast-close {
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.8);
+  font-size: 17px;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 5px;
+}
+
+.toast-close:hover {
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+}
+
 @keyframes toastIn {
   from {
     opacity: 0;

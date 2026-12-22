@@ -444,10 +444,20 @@
     }
   }
 
-  async function apiFetch(url, options = {}) {
-    if (!isConnected()) {
-      throw new Error('TOKEN_EXPIRED');
+  async function apiFetch(url, options = {}, _retried = false) {
+    const method = ((options && options.method) || 'GET').toUpperCase();
+    const isWrite = method !== 'GET' && method !== 'HEAD';
+
+    // Before every call (especially writes), ensure we have a fresh token via silent refresh if expired or expiring soon
+    if (!isConnected() || (isWrite && isTokenExpiringSoon())) {
+      if (wasPreviouslyConnected || accessToken) {
+        await trySilentRefresh();
+      }
+      if (!isConnected()) {
+        throw new Error('TOKEN_EXPIRED');
+      }
     }
+
     const headers = Object.assign(
       {
         Authorization: `Bearer ${accessToken}`,
@@ -457,11 +467,20 @@
     if (options.body && !headers['Content-Type']) {
       headers['Content-Type'] = 'application/json';
     }
+
     const res = await fetch(url, Object.assign({}, options, { headers }));
     if (res.status === 401) {
       accessToken = null;
       tokenExpiresAt = 0;
       persistSession(true);
+
+      // Automatically attempt silent refresh and retry the exact same request once so writes are never lost
+      if (!_retried) {
+        const renewed = await trySilentRefresh();
+        if (renewed && isConnected()) {
+          return apiFetch(url, options, true);
+        }
+      }
       throw new Error('TOKEN_EXPIRED');
     }
     if (res.status === 204) return null;
@@ -850,7 +869,7 @@
   }
 
   async function saveCloudSettings(payload) {
-    if (!isConnected()) return null;
+    if (!isConnected() && !wasPreviouslyConnected) return null;
     const jsonStr = serializeCloudPayloadSafe(payload);
     if (!cachedCloudSyncEventId) {
       await fetchCloudSettings();

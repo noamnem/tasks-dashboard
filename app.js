@@ -5,7 +5,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '9';
+  const APP_VERSION = '10';
   const STORAGE_KEY = 'personal_tasks_dashboard_v1';
   const GOOGLE_META_KEY = 'personal_dashboard_google_meta_v1';
   const LOCAL_OVERVIEW_LAYOUT_KEY = 'personal_dashboard_local_overview_layout_v1';
@@ -402,6 +402,8 @@
   let googleMeta = loadGoogleMeta();
   let localOverviewLayout = loadLocalOverviewLayout();
   let isSyncingGoogle = false;
+  let inFlightWrites = 0;
+  const failedWrites = new Set();
   let lastSyncAt = 0;
   let lastResumeCheckAt = 0;
   let autoSyncTimer = null;
@@ -537,7 +539,7 @@
     try {
       localStorage.setItem(RECENT_COLORS_KEY, JSON.stringify(recentColors));
     } catch (_) {}
-    if (isGoogleMode()) {
+    if (isGoogleSession()) {
       saveGoogleMeta(true);
     }
   }
@@ -707,16 +709,21 @@
   }
 
   function scheduleCloudSettingsPush(immediate = false) {
-    if (!isGoogleMode() || !window.GoogleSync || typeof window.GoogleSync.saveCloudSettings !== 'function') {
+    if (!isGoogleSession() || !window.GoogleSync || typeof window.GoogleSync.saveCloudSettings !== 'function') {
       return;
     }
     clearTimeout(cloudPushTimer);
     const runPush = () => {
       cloudPushTimer = null;
-      if (!isGoogleMode()) return;
-      window.GoogleSync.saveCloudSettings(buildCloudSettingsPayload()).catch((err) => {
-        console.warn('Cloud settings sync failed:', err);
-      });
+      if (!isGoogleSession()) return;
+      inFlightWrites += 1;
+      window.GoogleSync.saveCloudSettings(buildCloudSettingsPayload())
+        .catch((err) => {
+          console.warn('Cloud settings sync failed:', err);
+        })
+        .finally(() => {
+          inFlightWrites = Math.max(0, inFlightWrites - 1);
+        });
     };
     if (immediate) {
       runPush();
@@ -765,8 +772,33 @@
     return (googleMeta.calendarColors && googleMeta.calendarColors[cal.id]) || cal.color || '#5C728A';
   }
 
+  // Active Google session (even if the 1-hour access token momentarily expired and needs refresh)
+  function isGoogleSession() {
+    return Boolean(googleMode && window.GoogleSync && !window.GoogleSync.isFileProtocol());
+  }
+
   function isGoogleMode() {
     return Boolean(googleMode && window.GoogleSync && window.GoogleSync.isConnected());
+  }
+
+  function isUserActivelyEditing() {
+    const editModalIds = ['taskModal', 'eventModal', 'listModal', 'tagsModal'];
+    for (const mid of editModalIds) {
+      const m = document.getElementById(mid);
+      if (m && m.classList.contains('open')) return true;
+    }
+    const active = document.activeElement;
+    if (active) {
+      const tag = (active.tagName || '').toUpperCase();
+      if (tag === 'TEXTAREA') return true;
+      if (tag === 'INPUT') {
+        const t = (active.type || 'text').toLowerCase();
+        if (!['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'color'].includes(t)) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   function getPrimaryWritableCalendarId() {
@@ -777,7 +809,7 @@
   }
 
   function isCalendarVisible(calId) {
-    if (!isGoogleMode() || !calId) return true;
+    if (!isGoogleSession() || !calId) return true;
     if (Object.prototype.hasOwnProperty.call(googleMeta.calendarVisibility, calId)) {
       return Boolean(googleMeta.calendarVisibility[calId]);
     }
@@ -919,7 +951,11 @@
         accountLabel.textContent = (user && (user.name || user.email)) || 'מחוברת ל-Google';
       }
       if (syncTimeEl) {
-        if (isSyncingGoogle) {
+        if (inFlightWrites > 0) {
+          syncTimeEl.textContent = '· שומר בגוגל...';
+        } else if (failedWrites.size > 0) {
+          syncTimeEl.textContent = '· שגיאת שמירה (לא סונכרן)';
+        } else if (isSyncingGoogle) {
           syncTimeEl.textContent = '· מסנכרן...';
         } else {
           syncTimeEl.textContent = lastSyncAt ? `· עודכן ב-${formatSyncClock(lastSyncAt)}` : '';
@@ -1081,35 +1117,88 @@
     renderCalendar();
   }
 
+  async function executeGoogleWrite({ label, action, onSuccess = null, successToast = null }) {
+    const writeToken = Symbol(label || 'write');
+    const run = async (allowInteractiveAuth = false) => {
+      inFlightWrites += 1;
+      const syncTimeEl = document.getElementById('brandSyncTime');
+      if (syncTimeEl && googleMode) syncTimeEl.textContent = '· שומר בגוגל...';
+      try {
+        if (allowInteractiveAuth && window.GoogleSync && !window.GoogleSync.isConnected()) {
+          const preferredPrompt = window.GoogleSync.hasRememberedSession() ? '' : 'consent';
+          await window.GoogleSync.requestSignIn(preferredPrompt).catch(() =>
+            preferredPrompt === ''
+              ? window.GoogleSync.requestSignIn('consent')
+              : Promise.reject(new Error('SIGNIN_FAILED'))
+          );
+          googleMode = true;
+          startAutoSyncTimer();
+          updateGoogleHeaderUI();
+        }
+        const result = await action();
+        failedWrites.delete(writeToken);
+        if (typeof onSuccess === 'function') {
+          await onSuccess(result);
+        }
+        if (successToast) {
+          showToast(successToast);
+        } else if (allowInteractiveAuth) {
+          showToast('השינוי נשמר וסונכרן לגוגל ✓');
+        }
+        return { ok: true, result };
+      } catch (err) {
+        console.error(`Google write failed (${label}):`, err);
+        failedWrites.add(writeToken);
+        const reason =
+          err && err.message === 'TOKEN_EXPIRED'
+            ? 'פג תוקף ההתחברות'
+            : 'שגיאת רשת או שרת';
+        showErrorToast(
+          `השמירה לגוגל נכשלה (${label}) – השינוי לא סונכרן (${reason})`,
+          () => run(true),
+          'נסי שוב'
+        );
+        return { ok: false, err };
+      } finally {
+        inFlightWrites = Math.max(0, inFlightWrites - 1);
+        updateGoogleHeaderUI();
+      }
+    };
+    return run(false);
+  }
+
   function handleGoogleApiError(err, fallbackMsg = 'אירעה שגיאה בסנכרון עם Google') {
     console.error('Google sync error:', err);
     if (err && err.message === 'TOKEN_EXPIRED') {
-      // Try silent refresh once before asking the user to reconnect
       if (window.GoogleSync && typeof window.GoogleSync.trySilentRefresh === 'function') {
         window.GoogleSync.trySilentRefresh().then((ok) => {
           if (ok) {
             googleMode = true;
             startAutoSyncTimer();
             updateGoogleHeaderUI();
-            syncFromGoogle(true);
           } else {
-            googleMode = false;
             updateGoogleHeaderUI();
-            showToast('פג תוקף ההתחברות ל-Google — לחצי על "התחבר עם Google" לחידוש');
+            showErrorToast(
+              'פג תוקף ההתחברות ל-Google – יש להתחבר מחדש כדי להמשיך לסנכרן',
+              () => {
+                document.getElementById('btnGoogleConnect')?.click();
+              },
+              'התחבר מחדש'
+            );
           }
         });
         return;
       }
-      googleMode = false;
       updateGoogleHeaderUI();
-      showToast('פג תוקף ההתחברות ל-Google — לחצי על "התחבר עם Google" לחידוש');
+      showErrorToast('פג תוקף ההתחברות ל-Google – לחצי על "התחבר עם Google" לחידוש');
       return;
     }
-    showToast(fallbackMsg);
+    showErrorToast(fallbackMsg);
   }
 
   async function ensureFreshSessionAndSync({ silent = true, forceSync = false, minGapMs = 0 } = {}) {
     if (!window.GoogleSync || window.GoogleSync.isFileProtocol()) return;
+    if (silent && (inFlightWrites > 0 || failedWrites.size > 0 || isUserActivelyEditing())) return;
     try {
       if (isGoogleMode()) {
         if (window.GoogleSync.isTokenExpiringSoon()) {
@@ -1142,6 +1231,14 @@
 
   async function syncFromGoogle(silent = false) {
     if (!window.GoogleSync) return;
+    // Protect unsaved work: never let background auto-sync overwrite screen while writing, editing, or holding unsynced changes
+    if (silent && (inFlightWrites > 0 || failedWrites.size > 0 || isUserActivelyEditing())) {
+      return;
+    }
+    if (!silent && failedWrites.size > 0) {
+      showErrorToast('יש שינויים שעדיין לא נשמרו בגוגל – לחצי על "נסי שוב" בהודעת השגיאה לפני רענון כדי לא לאבד אותם');
+      return;
+    }
     if (!window.GoogleSync.isConnected()) {
       // If token expired, automatically attempt silent refresh before giving up
       if (window.GoogleSync.hasRememberedSession() && typeof window.GoogleSync.trySilentRefresh === 'function') {
@@ -1151,10 +1248,9 @@
           startAutoSyncTimer();
           updateGoogleHeaderUI();
         } else {
-          googleMode = false;
           updateGoogleHeaderUI();
           if (!silent) {
-            showToast('פג תוקף ההתחברות ל-Google — לחצי על "התחבר עם Google" לחידוש');
+            showErrorToast('פג תוקף ההתחברות ל-Google – לחצי על "התחבר עם Google" לחידוש');
           }
           return;
         }
@@ -1323,6 +1419,11 @@
         };
       });
 
+      // Post-fetch guard: if user started editing or saving while fetch was in flight, do NOT overwrite their live changes!
+      if (silent && (inFlightWrites > 0 || failedWrites.size > 0 || isUserActivelyEditing())) {
+        return;
+      }
+
       googleMode = true;
       startAutoSyncTimer();
       state.lists = mergedLists;
@@ -1364,47 +1465,48 @@
   }
 
   async function syncTaskScheduleToGoogle(task) {
-    if (!isGoogleMode() || !task) return;
+    if (!isGoogleSession() || !task) return;
     const calId = task.googleCalendarId || getPrimaryWritableCalendarId();
     const listColor = getTaskColor(task);
-    try {
-      if (task.scheduledDate && task.scheduledStartMinutes !== null && task.scheduledStartMinutes !== undefined) {
-        if (task.googleEventId) {
-          await window.GoogleSync.updateCalendarEvent(calId, task.googleEventId, {
-            title: task.title,
-            date: task.scheduledDate,
-            startMinutes: task.scheduledStartMinutes,
-            durationMinutes: task.durationMinutes || 60,
-            notes: task.notes || '',
-            color: listColor,
-          });
-        } else {
-          const created = await window.GoogleSync.createCalendarEvent(calId, {
-            title: task.title,
-            date: task.scheduledDate,
-            startMinutes: task.scheduledStartMinutes,
-            durationMinutes: task.durationMinutes || 60,
-            notes: task.notes || '',
-            color: listColor,
-            dashboardTaskId: task.id,
-            dashboardListId: task.listId,
-          });
-          if (created && created.id) {
-            task.googleEventId = created.id;
-            task.googleCalendarId = calId;
-            saveGoogleMeta();
+    await executeGoogleWrite({
+      label: 'עדכון שיבוץ המשימה ביומן',
+      action: async () => {
+        if (task.scheduledDate && task.scheduledStartMinutes !== null && task.scheduledStartMinutes !== undefined) {
+          if (task.googleEventId) {
+            await window.GoogleSync.updateCalendarEvent(calId, task.googleEventId, {
+              title: task.title,
+              date: task.scheduledDate,
+              startMinutes: task.scheduledStartMinutes,
+              durationMinutes: task.durationMinutes || 60,
+              notes: task.notes || '',
+              color: listColor,
+            });
+          } else {
+            const created = await window.GoogleSync.createCalendarEvent(calId, {
+              title: task.title,
+              date: task.scheduledDate,
+              startMinutes: task.scheduledStartMinutes,
+              durationMinutes: task.durationMinutes || 60,
+              notes: task.notes || '',
+              color: listColor,
+              dashboardTaskId: task.id,
+              dashboardListId: task.listId,
+            });
+            if (created && created.id) {
+              task.googleEventId = created.id;
+              task.googleCalendarId = calId;
+              saveGoogleMeta();
+            }
           }
+        } else if (task.googleEventId) {
+          const evId = task.googleEventId;
+          task.googleEventId = null;
+          task.googleCalendarId = null;
+          saveGoogleMeta();
+          await window.GoogleSync.deleteCalendarEvent(calId, evId);
         }
-      } else if (task.googleEventId) {
-        const evId = task.googleEventId;
-        task.googleEventId = null;
-        task.googleCalendarId = null;
-        saveGoogleMeta();
-        await window.GoogleSync.deleteCalendarEvent(calId, evId);
-      }
-    } catch (err) {
-      handleGoogleApiError(err, 'השיבוץ נשמר מקומית אך לא הצליח להסתנכרן ליומן Google');
-    }
+      },
+    });
   }
 
   function openGoogleModal() {
@@ -1457,6 +1559,54 @@
   // =========================================================================
   // Toast Notifications (with optional Undo)
   // =========================================================================
+
+  function showErrorToast(message, retryAction = null, retryLabel = 'נסי שוב') {
+    const container = document.getElementById('toastContainer');
+    if (!container) return;
+
+    const toast = document.createElement('div');
+    toast.className = 'toast toast-error';
+    toast.setAttribute('role', 'alert');
+
+    const textSpan = document.createElement('span');
+    textSpan.textContent = message;
+    toast.appendChild(textSpan);
+
+    const actionsWrap = document.createElement('div');
+    actionsWrap.className = 'toast-actions';
+
+    if (typeof retryAction === 'function') {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'toast-retry';
+      btn.textContent = retryLabel;
+      btn.addEventListener('click', () => {
+        toast.remove();
+        retryAction();
+      });
+      actionsWrap.appendChild(btn);
+    }
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'toast-close';
+    closeBtn.setAttribute('aria-label', 'סגירה');
+    closeBtn.textContent = '×';
+    closeBtn.addEventListener('click', () => toast.remove());
+    actionsWrap.appendChild(closeBtn);
+
+    toast.appendChild(actionsWrap);
+    container.appendChild(toast);
+
+    // Keep error toast visible much longer (16s) so failed saves are never missed silently
+    setTimeout(() => {
+      if (!toast.isConnected) return;
+      toast.style.opacity = '0';
+      toast.style.transform = 'translateY(8px)';
+      toast.style.transition = 'opacity 200ms ease, transform 200ms ease';
+      setTimeout(() => toast.remove(), 220);
+    }, 16000);
+  }
 
   function showToast(message, undoAction = null, undoLabel = 'ביטול') {
     const container = document.getElementById('toastContainer');
@@ -2544,16 +2694,22 @@
     saveState();
     renderAll();
 
-    if (isGoogleMode()) {
-      window.GoogleSync.createTask(targetListId, { title: cleanTitle, notes: '' })
-        .then((created) => {
+    if (isGoogleSession()) {
+      executeGoogleWrite({
+        label: 'הוספת משימה',
+        action: () => window.GoogleSync.createTask(targetListId, { title: newTask.title, notes: newTask.notes || '' }),
+        onSuccess: (created) => {
           if (created && created.id) {
+            const oldTempId = newTask.id;
             newTask.id = created.id;
+            if (oldTempId !== created.id) {
+              delete googleMeta.taskMeta[oldTempId];
+            }
             saveGoogleMeta();
             renderAll();
           }
-        })
-        .catch((err) => handleGoogleApiError(err, 'המשימה נוספה מקומית אך לא הסתנכרנה ל-Google Tasks'));
+        },
+      });
     }
   }
 
@@ -2564,11 +2720,25 @@
     saveState();
     renderAll();
 
-    if (isGoogleMode()) {
-      window.GoogleSync.updateTask(task.listId, task.id, {
-        status: task.completed ? 'completed' : 'needsAction',
-        completed: task.completed ? new Date().toISOString() : null,
-      }).catch((err) => handleGoogleApiError(err, 'לא הצלחתי לעדכן את סטטוס המשימה ב-Google'));
+    if (isGoogleSession()) {
+      executeGoogleWrite({
+        label: 'עדכון סטטוס משימה',
+        action: async () => {
+          if (String(task.id).startsWith('task_')) {
+            const created = await window.GoogleSync.createTask(task.listId, { title: task.title, notes: task.notes || '' });
+            if (created && created.id) {
+              const oldId = task.id;
+              task.id = created.id;
+              delete googleMeta.taskMeta[oldId];
+              saveGoogleMeta();
+            }
+          }
+          return window.GoogleSync.updateTask(task.listId, task.id, {
+            status: task.completed ? 'completed' : 'needsAction',
+            completed: task.completed ? new Date().toISOString() : null,
+          });
+        },
+      });
     }
   }
 
@@ -2636,15 +2806,22 @@
     saveState();
     renderAll();
 
-    if (isGoogleMode()) {
+    if (isGoogleSession()) {
       const oldCalId = removed.googleCalendarId || getPrimaryWritableCalendarId();
-      if (removed.googleEventId) {
-        window.GoogleSync.deleteCalendarEvent(oldCalId, removed.googleEventId).catch(() => {});
+      if (!String(removed.id).startsWith('task_')) {
+        executeGoogleWrite({
+          label: 'מחיקת משימה',
+          action: async () => {
+            if (removed.googleEventId) {
+              await window.GoogleSync.deleteCalendarEvent(oldCalId, removed.googleEventId).catch(() => {});
+            }
+            return window.GoogleSync.deleteTask(removed.listId, removed.id);
+          },
+          successToast: `המשימה "${removed.title}" נמחקה`,
+        });
+      } else {
+        showToast(`המשימה "${removed.title}" נמחקה`);
       }
-      window.GoogleSync.deleteTask(removed.listId, removed.id).catch((err) =>
-        handleGoogleApiError(err, 'לא הצלחתי למחוק את המשימה ב-Google Tasks')
-      );
-      showToast(`המשימה "${removed.title}" נמחקה`);
       return;
     }
 
@@ -2662,7 +2839,7 @@
   function moveEvent(eventId, dateKey, startMinutes) {
     const ev = state.events.find((e) => e.id === eventId);
     if (!ev) return;
-    if (isGoogleMode() && ev.writable === false) {
+    if (isGoogleSession() && ev.writable === false) {
       showToast('אירוע זה נמצא ביומן לצפייה בלבד ולא ניתן להזיז אותו');
       return;
     }
@@ -2681,26 +2858,27 @@
           ev.startMinutes = clampedStart;
           renderAll();
 
-          if (isGoogleMode()) {
+          if (isGoogleSession()) {
             const calId = ev.googleCalendarId || getPrimaryWritableCalendarId();
-            try {
-              await window.GoogleSync.updateRecurringEvent(calId, snapshot, scope, {
-                date: dateKey,
-                startMinutes: clampedStart,
-                durationMinutes: dur,
-              });
-              showToast(
-                scope === 'this'
-                  ? `האירוע הועבר ל${formatShortScheduleHe(dateKey, clampedStart)}`
-                  : scope === 'following'
-                    ? 'האירוע והבאים אחריו עודכנו'
-                    : 'כל האירועים בסדרה עודכנו'
-              );
-              await syncFromGoogle(true);
-            } catch (err) {
-              handleGoogleApiError(err, 'לא הצלחתי לעדכן את האירוע המחזורי ב-Google Calendar');
-              await syncFromGoogle(true);
-            }
+            await executeGoogleWrite({
+              label: 'הזזת אירוע מחזורי',
+              action: () =>
+                window.GoogleSync.updateRecurringEvent(calId, snapshot, scope, {
+                  date: dateKey,
+                  startMinutes: clampedStart,
+                  durationMinutes: dur,
+                }),
+              onSuccess: async () => {
+                showToast(
+                  scope === 'this'
+                    ? `האירוע הועבר ל${formatShortScheduleHe(dateKey, clampedStart)}`
+                    : scope === 'following'
+                      ? 'האירוע והבאים אחריו עודכנו'
+                      : 'כל האירועים בסדרה עודכנו'
+                );
+                await syncFromGoogle(true);
+              },
+            });
           } else {
             applyLocalRecurringMove(snapshot, scope, dateKey, clampedStart, dur);
           }
@@ -2718,13 +2896,17 @@
     saveState();
     renderAll();
 
-    if (isGoogleMode()) {
+    if (isGoogleSession()) {
       const calId = ev.googleCalendarId || getPrimaryWritableCalendarId();
-      window.GoogleSync.updateCalendarEvent(calId, ev.rawEventId || ev.id, {
-        date: ev.date,
-        startMinutes: ev.startMinutes,
-        durationMinutes: ev.durationMinutes || 60,
-      }).catch((err) => handleGoogleApiError(err, 'לא הצלחתי לעדכן את השעה ב-Google Calendar'));
+      executeGoogleWrite({
+        label: 'הזזת פגישה',
+        action: () =>
+          window.GoogleSync.updateCalendarEvent(calId, ev.rawEventId || ev.id, {
+            date: ev.date,
+            startMinutes: ev.startMinutes,
+            durationMinutes: ev.durationMinutes || 60,
+          }),
+      });
     }
 
     showToast(
@@ -2734,13 +2916,17 @@
         ev.startMinutes = prevStart;
         saveState();
         renderAll();
-        if (isGoogleMode()) {
+        if (isGoogleSession()) {
           const calId = ev.googleCalendarId || getPrimaryWritableCalendarId();
-          window.GoogleSync.updateCalendarEvent(calId, ev.rawEventId || ev.id, {
-            date: ev.date,
-            startMinutes: ev.startMinutes,
-            durationMinutes: ev.durationMinutes || 60,
-          }).catch(() => {});
+          executeGoogleWrite({
+            label: 'ביטול הזזת פגישה',
+            action: () =>
+              window.GoogleSync.updateCalendarEvent(calId, ev.rawEventId || ev.id, {
+                date: ev.date,
+                startMinutes: ev.startMinutes,
+                durationMinutes: ev.durationMinutes || 60,
+              }),
+          });
         }
       },
       'ביטול'
@@ -2803,11 +2989,12 @@
     renderAll();
 
     if (changedList) {
-      showToast(`המשימה הועברה לרשימה "${targetList.name}"`);
-      if (isGoogleMode()) {
+      if (isGoogleSession()) {
         // Google Tasks requires creating in target list and deleting from source list
-        window.GoogleSync.createTask(targetListId, { title: task.title, notes: task.notes || '' })
-          .then(async (created) => {
+        executeGoogleWrite({
+          label: 'העברת משימה לרשימה אחרת',
+          action: async () => {
+            const created = await window.GoogleSync.createTask(targetListId, { title: task.title, notes: task.notes || '' });
             if (created && created.id) {
               const newId = created.id;
               if (task.completed) {
@@ -2819,11 +3006,16 @@
               task.id = newId;
               delete googleMeta.taskMeta[oldTaskId];
               saveGoogleMeta();
-              await window.GoogleSync.deleteTask(oldListId, oldTaskId).catch(() => {});
+              if (!String(oldTaskId).startsWith('task_')) {
+                await window.GoogleSync.deleteTask(oldListId, oldTaskId).catch(() => {});
+              }
               renderAll();
             }
-          })
-          .catch((err) => handleGoogleApiError(err, 'לא הצלחתי להעביר את המשימה בין רשימות ב-Google'));
+          },
+          successToast: `המשימה הועברה לרשימה "${targetList.name}"`,
+        });
+      } else {
+        showToast(`המשימה הועברה לרשימה "${targetList.name}"`);
       }
     }
   }
@@ -3290,7 +3482,7 @@
     const isEdit = Boolean(eventId);
     const ev = isEdit ? state.events.find((e) => e.id === eventId) : null;
 
-    if (ev && isGoogleMode() && ev.writable === false) {
+    if (ev && isGoogleSession() && ev.writable === false) {
       showToast(`"${ev.title}" (${ev.calendarName || 'יומן צפייה'}) — אירוע לצפייה בלבד`);
       return;
     }
@@ -3311,7 +3503,7 @@
     const calField = document.getElementById('eventCalendarField');
     const calSelect = document.getElementById('eventCalendarSelect');
     const writableCals = googleCalendars.filter((c) => c.writable);
-    if (isGoogleMode() && !isEdit && writableCals.length > 0) {
+    if (isGoogleSession() && !isEdit && writableCals.length > 0) {
       calField.hidden = false;
       const defaultCalId = getPrimaryWritableCalendarId();
       calSelect.innerHTML = writableCals
@@ -3335,7 +3527,7 @@
     resetRecurrenceForm(eventDateKey);
     if (ev && Array.isArray(ev.recurrence) && ev.recurrence.length > 0) {
       applyRRuleToForm(ev.recurrence, eventDateKey);
-    } else if (ev && ev.recurringEventId && isGoogleMode()) {
+    } else if (ev && ev.recurringEventId && isGoogleSession()) {
       // Load master series RRULE from Google Calendar on demand
       const calId = ev.googleCalendarId || getPrimaryWritableCalendarId();
       const targetEvId = ev.id;
@@ -3350,7 +3542,7 @@
         .catch(() => {});
     }
 
-    const defaultNewEventColor = isGoogleMode() && !isEdit && writableCals.length > 0
+    const defaultNewEventColor = isGoogleSession() && !isEdit && writableCals.length > 0
       ? getEffectiveCalendarColor(writableCals.find((c) => c.id === calSelect.value) || writableCals[0])
       : '#4986E7';
     selectedEventColor = ev ? ev.color : defaultNewEventColor;
@@ -3497,7 +3689,7 @@
         } else {
           const ev = state.events.find((x) => x.id === itemId);
           if (ev) {
-            if (isGoogleMode() && ev.writable === false) {
+            if (isGoogleSession() && ev.writable === false) {
               showToast('אירוע זה נמצא ביומן לצפייה בלבד');
               renderAll();
               return;
@@ -3510,20 +3702,21 @@
                   const snapshot = { ...ev };
                   ev.durationMinutes = newDuration;
                   renderAll();
-                  if (isGoogleMode()) {
+                  if (isGoogleSession()) {
                     const calId = ev.googleCalendarId || getPrimaryWritableCalendarId();
-                    try {
-                      await window.GoogleSync.updateRecurringEvent(calId, snapshot, scope, {
-                        date: ev.date,
-                        startMinutes: ev.startMinutes,
-                        durationMinutes: newDuration,
-                      });
-                      showToast(`אורך הזמן עודכן ל-${formatDurationHe(newDuration)}`);
-                      await syncFromGoogle(true);
-                    } catch (err) {
-                      handleGoogleApiError(err, 'לא הצלחתי לעדכן את אורך הפגישה ב-Google');
-                      await syncFromGoogle(true);
-                    }
+                    await executeGoogleWrite({
+                      label: 'שינוי אורך אירוע מחזורי',
+                      action: () =>
+                        window.GoogleSync.updateRecurringEvent(calId, snapshot, scope, {
+                          date: ev.date,
+                          startMinutes: ev.startMinutes,
+                          durationMinutes: newDuration,
+                        }),
+                      onSuccess: async () => {
+                        showToast(`אורך הזמן עודכן ל-${formatDurationHe(newDuration)}`);
+                        await syncFromGoogle(true);
+                      },
+                    });
                   } else {
                     applyLocalRecurringMove(snapshot, scope, ev.date, ev.startMinutes, newDuration);
                   }
@@ -3533,13 +3726,17 @@
               return;
             }
             ev.durationMinutes = newDuration;
-            if (isGoogleMode()) {
+            if (isGoogleSession()) {
               const calId = ev.googleCalendarId || getPrimaryWritableCalendarId();
-              window.GoogleSync.updateCalendarEvent(calId, ev.rawEventId || ev.id, {
-                date: ev.date,
-                startMinutes: ev.startMinutes,
-                durationMinutes: ev.durationMinutes,
-              }).catch((err) => handleGoogleApiError(err, 'לא הצלחתי לעדכן את אורך הפגישה ב-Google'));
+              executeGoogleWrite({
+                label: 'שינוי אורך פגישה',
+                action: () =>
+                  window.GoogleSync.updateCalendarEvent(calId, ev.rawEventId || ev.id, {
+                    date: ev.date,
+                    startMinutes: ev.startMinutes,
+                    durationMinutes: ev.durationMinutes,
+                  }),
+              });
             }
           }
         }
@@ -3888,7 +4085,7 @@
     });
 
     document.getElementById('btnForceRefreshApp').addEventListener('click', async () => {
-      if (cloudPushTimer && isGoogleMode() && window.GoogleSync && typeof window.GoogleSync.saveCloudSettings === 'function') {
+      if (cloudPushTimer && isGoogleSession() && window.GoogleSync && typeof window.GoogleSync.saveCloudSettings === 'function') {
         clearTimeout(cloudPushTimer);
         cloudPushTimer = null;
         await window.GoogleSync.saveCloudSettings(buildCloudSettingsPayload()).catch(() => {});
@@ -3925,6 +4122,7 @@
     document.getElementById('btnGoogleDisconnect').addEventListener('click', () => {
       if (window.GoogleSync) window.GoogleSync.signOut();
       googleMode = false;
+      failedWrites.clear();
       googleCalendars = [];
       lastSyncAt = 0;
       syncedRangeStart = null;
@@ -4678,29 +4876,41 @@
       saveState();
       closeModal('taskModal');
       renderAll();
-      showToast('המשימה נשמרה');
 
-      if (isGoogleMode()) {
-        if (prevListId !== newListId) {
+      if (isGoogleSession()) {
+        if (prevListId !== newListId || String(task.id).startsWith('task_')) {
           const oldId = task.id;
-          window.GoogleSync.createTask(newListId, { title: task.title, notes: task.notes || '' })
-            .then(async (created) => {
+          const isMove = prevListId !== newListId && !String(oldId).startsWith('task_');
+          executeGoogleWrite({
+            label: isMove ? 'העברת ועדכון משימה' : 'שמירת משימה והערות',
+            action: async () => {
+              const created = await window.GoogleSync.createTask(newListId, { title: task.title, notes: task.notes || '' });
               if (created && created.id) {
                 task.id = created.id;
                 delete googleMeta.taskMeta[oldId];
                 saveGoogleMeta();
-                await window.GoogleSync.deleteTask(prevListId, oldId).catch(() => {});
+                if (isMove) {
+                  await window.GoogleSync.deleteTask(prevListId, oldId).catch(() => {});
+                }
                 renderAll();
               }
-            })
-            .catch((err) => handleGoogleApiError(err, 'לא הצלחתי להעביר את המשימה ב-Google'));
+            },
+            successToast: 'המשימה נשמרה וסונכרנה לגוגל',
+          });
         } else {
-          window.GoogleSync.updateTask(task.listId, task.id, {
-            title: task.title,
-            notes: task.notes || '',
-          }).catch((err) => handleGoogleApiError(err, 'לא הצלחתי לעדכן את המשימה ב-Google Tasks'));
+          executeGoogleWrite({
+            label: 'עדכון משימה והערות',
+            action: () =>
+              window.GoogleSync.updateTask(task.listId, task.id, {
+                title: task.title,
+                notes: task.notes || '',
+              }),
+            successToast: 'המשימה נשמרה וסונכרנה לגוגל',
+          });
         }
         syncTaskScheduleToGoogle(task);
+      } else {
+        showToast('המשימה נשמרה');
       }
     });
 
@@ -4789,41 +4999,42 @@
               ev.notes = notes;
               renderAll();
 
-              if (isGoogleMode()) {
+              if (isGoogleSession()) {
                 const calId = ev.googleCalendarId || getPrimaryWritableCalendarId();
-                try {
-                  const res = await window.GoogleSync.updateRecurringEvent(calId, snapshot, scope, {
-                    title,
-                    date,
-                    startMinutes,
-                    durationMinutes,
-                    notes,
-                    color: selectedEventColor,
-                    recurrence: ruleChanged ? recurrence : undefined,
-                  });
-                  if (scope === 'this') {
-                    saveCustomEventColor(snapshot.rawEventId || snapshot.id, selectedEventColor);
-                  } else if (scope === 'all') {
-                    if (googleMeta.eventColors && snapshot.rawEventId) {
-                      delete googleMeta.eventColors[snapshot.rawEventId];
+                await executeGoogleWrite({
+                  label: 'עדכון אירוע מחזורי',
+                  action: () =>
+                    window.GoogleSync.updateRecurringEvent(calId, snapshot, scope, {
+                      title,
+                      date,
+                      startMinutes,
+                      durationMinutes,
+                      notes,
+                      color: selectedEventColor,
+                      recurrence: ruleChanged ? recurrence : undefined,
+                    }),
+                  onSuccess: async (res) => {
+                    if (scope === 'this') {
+                      saveCustomEventColor(snapshot.rawEventId || snapshot.id, selectedEventColor);
+                    } else if (scope === 'all') {
+                      if (googleMeta.eventColors && snapshot.rawEventId) {
+                        delete googleMeta.eventColors[snapshot.rawEventId];
+                      }
+                      saveCustomEventColor(snapshot.recurringEventId || snapshot.id, selectedEventColor);
+                    } else {
+                      const nextSeriesKey = (res && res.id) || snapshot.recurringEventId || snapshot.rawEventId || snapshot.id;
+                      saveCustomEventColor(nextSeriesKey, selectedEventColor);
                     }
-                    saveCustomEventColor(snapshot.recurringEventId || snapshot.id, selectedEventColor);
-                  } else {
-                    const nextSeriesKey = (res && res.id) || snapshot.recurringEventId || snapshot.rawEventId || snapshot.id;
-                    saveCustomEventColor(nextSeriesKey, selectedEventColor);
-                  }
-                  showToast(
-                    scope === 'this'
-                      ? 'האירוע עודכן'
-                      : scope === 'following'
-                        ? 'הסדרה פוצלה ועודכנה מכאן והלאה'
-                        : 'כל האירועים בסדרה עודכנו'
-                  );
-                  await syncFromGoogle(true);
-                } catch (err) {
-                  handleGoogleApiError(err, 'לא הצלחתי לעדכן את האירוע המחזורי ב-Google Calendar');
-                  await syncFromGoogle(true);
-                }
+                    showToast(
+                      scope === 'this'
+                        ? 'האירוע עודכן'
+                        : scope === 'following'
+                          ? 'הסדרה פוצלה ועודכנה מכאן והלאה'
+                          : 'כל האירועים בסדרה עודכנו'
+                    );
+                    await syncFromGoogle(true);
+                  },
+                });
               } else {
                 const groupId = snapshot.recurringEventId;
                 if (scope !== 'this' && groupId) {
@@ -4863,26 +5074,31 @@
           ev.isRecurring = true;
           ev.recurrence = recurrence;
         }
-        if (isGoogleMode()) {
+        if (isGoogleSession()) {
           const calId = ev.googleCalendarId || getPrimaryWritableCalendarId();
           saveCustomEventColor(ev.rawEventId || ev.id, selectedEventColor);
-          window.GoogleSync.updateCalendarEvent(calId, ev.rawEventId || ev.id, {
-            title: ev.title,
-            date: ev.date,
-            startMinutes: ev.startMinutes,
-            durationMinutes: ev.durationMinutes,
-            notes: ev.notes,
-            color: ev.color,
-            recurrence: recurrence.length > 0 ? recurrence : undefined,
-          })
-            .then(() => {
+          executeGoogleWrite({
+            label: 'עדכון פגישה',
+            action: () =>
+              window.GoogleSync.updateCalendarEvent(calId, ev.rawEventId || ev.id, {
+                title: ev.title,
+                date: ev.date,
+                startMinutes: ev.startMinutes,
+                durationMinutes: ev.durationMinutes,
+                notes: ev.notes,
+                color: ev.color,
+                recurrence: recurrence.length > 0 ? recurrence : undefined,
+              }),
+            onSuccess: () => {
               if (recurrence.length > 0) syncFromGoogle(true);
-            })
-            .catch((err) => handleGoogleApiError(err, 'לא הצלחתי לעדכן את הפגישה ב-Google Calendar'));
+            },
+            successToast: 'הפגישה עודכנה וסונכרנה לגוגל',
+          });
+        } else {
+          showToast('הפגישה עודכנה');
         }
-        showToast('הפגישה עודכנה');
       } else {
-        const chosenCalId = isGoogleMode()
+        const chosenCalId = isGoogleSession()
           ? (document.getElementById('eventCalendarSelect').value || getPrimaryWritableCalendarId())
           : null;
         const chosenCal = googleCalendars.find((c) => c.id === chosenCalId);
@@ -4904,19 +5120,21 @@
           notes,
         };
         state.events.push(newEv);
-        showToast(isRec ? 'הפגישה המחזורית נוספה ליומן' : 'הפגישה נוספה ליומן');
 
-        if (isGoogleMode()) {
-          window.GoogleSync.createCalendarEvent(chosenCalId, {
-            title,
-            date,
-            startMinutes,
-            durationMinutes,
-            notes,
-            color: selectedEventColor,
-            recurrence: isRec ? recurrence : undefined,
-          })
-            .then((created) => {
+        if (isGoogleSession()) {
+          executeGoogleWrite({
+            label: isRec ? 'יצירת פגישה מחזורית' : 'יצירת פגישה',
+            action: () =>
+              window.GoogleSync.createCalendarEvent(chosenCalId, {
+                title,
+                date,
+                startMinutes,
+                durationMinutes,
+                notes,
+                color: selectedEventColor,
+                recurrence: isRec ? recurrence : undefined,
+              }),
+            onSuccess: (created) => {
               if (created && created.id) {
                 newEv.id = created.id;
                 newEv.rawEventId = created.id;
@@ -4927,21 +5145,25 @@
                   renderAll();
                 }
               }
-            })
-            .catch((err) => handleGoogleApiError(err, 'לא הצלחתי לשמור את הפגישה ב-Google Calendar'));
-        } else if (isRec) {
-          // Local demo mode: also populate a few upcoming occurrences so local testing works cleanly
-          const groupId = uid('rec');
-          newEv.recurringEventId = groupId;
-          const preset = document.getElementById('eventRecurrenceSelect').value;
-          const stepDays = preset === 'daily' ? 1 : preset === 'biweekly' ? 14 : preset === 'weekly' ? 7 : 0;
-          if (stepDays > 0) {
-            for (let k = 1; k <= 8; k++) {
-              state.events.push({
-                ...newEv,
-                id: uid('ev'),
-                date: toDateKey(addDays(parseDateKey(date), stepDays * k)),
-              });
+            },
+            successToast: isRec ? 'הפגישה המחזורית נוספה ליומן' : 'הפגישה נוספה ליומן',
+          });
+        } else {
+          showToast(isRec ? 'הפגישה המחזורית נוספה ליומן' : 'הפגישה נוספה ליומן');
+          if (isRec) {
+            // Local demo mode: also populate a few upcoming occurrences so local testing works cleanly
+            const groupId = uid('rec');
+            newEv.recurringEventId = groupId;
+            const preset = document.getElementById('eventRecurrenceSelect').value;
+            const stepDays = preset === 'daily' ? 1 : preset === 'biweekly' ? 14 : preset === 'weekly' ? 7 : 0;
+            if (stepDays > 0) {
+              for (let k = 1; k <= 8; k++) {
+                state.events.push({
+                  ...newEv,
+                  id: uid('ev'),
+                  date: toDateKey(addDays(parseDateKey(date), stepDays * k)),
+                });
+              }
             }
           }
         }
@@ -4965,22 +5187,22 @@
           'מחיקת אירוע מחזורי',
           'אירוע זה הוא חלק מסדרה מחזורית. מה ברצונך למחוק?',
           async (scope) => {
-            if (isGoogleMode()) {
+            if (isGoogleSession()) {
               const calId = ev.googleCalendarId || getPrimaryWritableCalendarId();
-              try {
-                await window.GoogleSync.deleteRecurringEvent(calId, ev, scope);
-                showToast(
-                  scope === 'this'
-                    ? 'האירוע נמחק'
-                    : scope === 'following'
-                      ? 'האירוע והבאים אחריו נמחקו'
-                      : 'כל האירועים בסדרה נמחקו'
-                );
-                await syncFromGoogle(true);
-              } catch (err) {
-                handleGoogleApiError(err, 'לא הצלחתי למחוק את האירוע המחזורי ב-Google Calendar');
-                await syncFromGoogle(true);
-              }
+              await executeGoogleWrite({
+                label: 'מחיקת אירוע מחזורי',
+                action: () => window.GoogleSync.deleteRecurringEvent(calId, ev, scope),
+                onSuccess: async () => {
+                  showToast(
+                    scope === 'this'
+                      ? 'האירוע נמחק'
+                      : scope === 'following'
+                        ? 'האירוע והבאים אחריו נמחקו'
+                        : 'כל האירועים בסדרה נמחקו'
+                  );
+                  await syncFromGoogle(true);
+                },
+              });
             } else {
               const groupId = ev.recurringEventId;
               if (scope === 'this' || !groupId) {
@@ -5004,12 +5226,13 @@
       closeModal('eventModal');
       renderAll();
 
-      if (isGoogleMode()) {
+      if (isGoogleSession()) {
         const calId = removed.googleCalendarId || getPrimaryWritableCalendarId();
-        window.GoogleSync.deleteCalendarEvent(calId, removed.rawEventId || removed.id).catch((err) =>
-          handleGoogleApiError(err, 'לא הצלחתי למחוק את הפגישה מ-Google Calendar')
-        );
-        showToast(`הפגישה "${removed.title}" נמחקה`);
+        executeGoogleWrite({
+          label: 'מחיקת פגישה',
+          action: () => window.GoogleSync.deleteCalendarEvent(calId, removed.rawEventId || removed.id),
+          successToast: `הפגישה "${removed.title}" נמחקה`,
+        });
         return;
       }
 
@@ -5037,13 +5260,16 @@
         if (list) {
           list.name = name;
           list.color = selectedListColor;
-          if (isGoogleMode()) {
-            window.GoogleSync.updateTaskList(list.id, name).catch((err) =>
-              handleGoogleApiError(err, 'לא הצלחתי לעדכן את שם הרשימה ב-Google Tasks')
-            );
+          if (isGoogleSession()) {
+            executeGoogleWrite({
+              label: 'עדכון רשימה',
+              action: () => window.GoogleSync.updateTaskList(list.id, name),
+              successToast: 'הרשימה עודכנה',
+            });
+          } else {
+            showToast('הרשימה עודכנה');
           }
         }
-        showToast('הרשימה עודכנה');
       } else {
         const maxOrder = state.lists.reduce((m, l) => Math.max(m, l.order ?? 0), -1);
         const newList = {
@@ -5053,18 +5279,22 @@
           order: maxOrder + 1,
         };
         state.lists.push(newList);
-        showToast(`הרשימה "${name}" נוצרה`);
 
-        if (isGoogleMode()) {
-          window.GoogleSync.createTaskList(name)
-            .then((created) => {
+        if (isGoogleSession()) {
+          executeGoogleWrite({
+            label: 'יצירת רשימה',
+            action: () => window.GoogleSync.createTaskList(name),
+            onSuccess: (created) => {
               if (created && created.id) {
                 newList.id = created.id;
                 saveGoogleMeta();
                 renderAll();
               }
-            })
-            .catch((err) => handleGoogleApiError(err, 'לא הצלחתי ליצור את הרשימה ב-Google Tasks'));
+            },
+            successToast: `הרשימה "${name}" נוצרה`,
+          });
+        } else {
+          showToast(`הרשימה "${name}" נוצרה`);
         }
       }
 
@@ -5093,12 +5323,14 @@
         }
         saveState();
         renderAll();
-        showToast(`הרשימה "${list.name}" נמחקה`);
-
-        if (isGoogleMode()) {
-          window.GoogleSync.deleteTaskList(id).catch((err) =>
-            handleGoogleApiError(err, 'לא הצלחתי למחוק את הרשימה ב-Google Tasks')
-          );
+        if (isGoogleSession()) {
+          executeGoogleWrite({
+            label: 'מחיקת רשימה',
+            action: () => window.GoogleSync.deleteTaskList(id),
+            successToast: `הרשימה "${list.name}" נמחקה`,
+          });
+        } else {
+          showToast(`הרשימה "${list.name}" נמחקה`);
         }
       });
     });
